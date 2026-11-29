@@ -18,12 +18,27 @@ Imprime las componentes del UFDS y el plan de distribución del ejemplo
 (origen 210 → 9 destinos: **39.767 km**, igual que el notebook) y el mismo caso con tráfico.
 Solo usa la librería estándar.
 
+## Datos y servicios externos (gratuitos)
+
+- **Alumnos**: matrícula oficial del MINEDU, *SIAGIE Reporte Matrícula 2025* (ESCALE → Archivo
+  de datos → Bases de datos → I. SIAGIE), cruzada por Código Modular y Anexo con
+  `scripts/agregar_alumnos.py`. 1465 de 1500 colegios tienen dato.
+- **Calles reales**: servidor público de [OSRM](https://project-osrm.org) (perfil auto, respeta
+  el sentido de las vías). Solo dibuja la ruta y mide el tiempo; el **orden** lo decide el voraz +
+  Bellman-Ford sobre el grafo del TB1. Si OSRM no responde, se usa un tiempo estimado a 25 km/h.
+- **Almacenes**: 4 ubicaciones propuestas por el equipo (Norte, Centro, Este, Sur), no son datos
+  oficiales. Cada uno se conecta en el grafo con sus 3 colegios más cercanos.
+
 ## Qué se puede hacer en la web
 
 - **Simulación**: elegir origen y destinos haciendo clic en el mapa o con el buscador,
   ejecutar el plan (UFDS valida conectividad → voraz + Bellman-Ford en Python), ver el
   orden de entregas, el costo de cada tramo, iteraciones/relajaciones de Bellman-Ford,
   comparar con el orden en que se eligieron los destinos y **animar el recorrido**.
+  - Salir desde un **almacén** fijo o desde cualquier colegio.
+  - Marcar colegios en **situación crítica**: el voraz los atiende primero.
+  - **Tiempo de reparto** = viaje (OSRM × factor de tráfico) + descarga (10 min + 2 min por
+    cada 100 alumnos, máx. 60 min). Muestra la hora de llegada a cada colegio.
 - **Peso de las aristas**:
   - `distancia_km`
   - **Modelo de tráfico**: `peso = distancia × f_hora × f_día × f_clima × f_zona`

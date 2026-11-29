@@ -10,15 +10,23 @@
     { nombre: "Maria",   ini: 751,  fin: 1125, color: "#2e8b57" },
     { nombre: "Gabriel", ini: 1126, fin: 1500, color: "#4682b4" },
   ];
-  const C = { origen: "#16a34a", destino: "#DF2935", gris: "#6b6f6b", ruta: "#f59e0b" };
+  const C = { origen: "#16a34a", destino: "#DF2935", critico: "#b026ff", gris: "#6b6f6b", ruta: "#f59e0b" };
+  const OSRM = "https://router.project-osrm.org/route/v1/driving/";
+  // Ícono de almacén (SVG propio)
+  const SVG_ALMACEN = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor"
+    d="M12 2 1 7v15h4V11h14v11h4V7L12 2zm-5 11v3h4v-3H7zm6 0v3h4v-3h-4zm-6 5v4h4v-4H7zm6 0v4h4v-4h-4z"/></svg>`;
   const PALETA_COMP = ["#94a3b8", "#DF2935", "#a78bfa", "#22d3ee", "#fb923c", "#4ade80", "#f472b6", "#3772FF"];
   const COLOR_ZONA = { alta: "#ff7a00", media: "#FDCA40", baja: "#7fb3d5" };
 
   // ---------------------------------------------------------------- estado
-  let py, nodos, aristas, ids, w2i, adyKm, compDe, tamanos, zonas;
+  // puntos = colegios (0..1499) + almacenes (1500..); P(i) devuelve cualquiera de ellos
+  let py, nodos, almacenes, puntos, aristas, ids, w2i, adyKm, compDe, tamanos, zonas;
+  const P = i => puntos[i];
+  const esAlmacen = i => i >= nodos.length;
+  const ll = i => [puntos[i].lat, puntos[i].lon];
   const cacheTramo = new Map();
   const st = {
-    tab: "sim", metrica: "km", modo: "destino", origen: null, destinos: [],
+    tab: "sim", metrica: "km", modo: "destino", origen: null, destinos: [], criticos: new Set(), verGrafo: false,
     colorPor: "tramo", tramo: null, vecinos: true, aristas: true, compSel: null,
     resultado: null, legSel: null,
   };
@@ -42,7 +50,8 @@
   const capaAristas = L.layerGroup().addTo(mapa);
   const capaNodos = L.layerGroup().addTo(mapa);
   const capaRuta = L.layerGroup().addTo(mapa);
-  let marcadores = [], camion = null, polisLeg = [];
+  const capaAlmacenes = L.layerGroup().addTo(mapa);
+  let marcadores = [], marcAlmacen = [], camion = null, polisLeg = [];
 
   // ---------------------------------------------------------------- arranque
   iniciar().catch(e => {
@@ -65,7 +74,9 @@
     const data = JSON.parse(datos);
     nodos = data.nodos;
     aristas = data.aristas;
-    ids = nodos.map(n => n.id);
+    almacenes = JSON.parse(py.info_almacenes());
+    puntos = nodos.concat(almacenes);
+    ids = puntos.map(n => n.id);
     w2i = new Map(ids.map((id, i) => [id, i]));
     // adyacencia solo para mostrar vecinos en la ficha del nodo
     adyKm = nodos.map(() => []);
@@ -82,6 +93,7 @@
     llenarSelect("#tClima", op.climas);
 
     crearMarcadores();
+    crearAlmacenes();
     construirTramos();
     construirConectividad();
     renderSeleccion();
@@ -115,7 +127,7 @@
       mapa.getContainer().style.cursor = i == null ? "" : "pointer";
       if (i == null) return mapa.closeTooltip(etiqueta);
       const n = nodos[i];
-      etiqueta.setLatLng([n.lat, n.lon]).setContent(`<b>${n.id}</b> · ${esc(n.nom)}`);
+      etiqueta.setLatLng([n.lat, n.lon]).setContent(`<b>${n.id}</b> · ${esc(n.nom)}<br><small>${alumnosTxt(n)}</small>`);
       mapa.openTooltip(etiqueta);
     });
     mapa.on("mouseout", () => { hoverIdx = null; mapa.closeTooltip(etiqueta); mapa.getContainer().style.cursor = ""; });
@@ -125,6 +137,27 @@
       const i = nodoCercano(e.containerPoint, 12);
       if (i != null) clicNodo(i);
     });
+  }
+
+  const alumnosTxt = n => (n.alu == null ? "Alumnos: sin dato" : `${n.alu.toLocaleString("es-PE")} alumnos`);
+
+  // ---------------------------------------------------------------- almacenes
+  function iconoAlmacen(activo) {
+    return L.divIcon({ className: "", iconSize: [30, 30], iconAnchor: [15, 15],
+      html: `<div class="almacen${activo ? " activo" : ""}">${SVG_ALMACEN}</div>` });
+  }
+  function crearAlmacenes() {
+    marcAlmacen = almacenes.map(a => L.marker([a.lat, a.lon], { icon: iconoAlmacen(false), zIndexOffset: 1500 })
+      .bindTooltip(`<b>${esc(a.nom)}</b><br><small>${esc(a.dis)} · clic para usarlo como origen</small>`, { direction: "top", offset: [0, -14] })
+      .on("click", () => (st.tab === "sim" ? fijarOrigen(a.idx) : abrirPopup(a.idx)))
+      .addTo(capaAlmacenes));
+    $("#almacenesBox").innerHTML = almacenes.map(a =>
+      `<button class="sec" data-alm="${a.idx}">${SVG_ALMACEN}<span>${esc(a.nom.replace("Almacén ", ""))}</span></button>`).join("");
+    $$("#almacenesBox button").forEach(b => (b.onclick = () => { fijarOrigen(+b.dataset.alm); irA(+b.dataset.alm, false); }));
+  }
+  function pintarAlmacenes() {
+    almacenes.forEach((a, k) => marcAlmacen[k].setIcon(iconoAlmacen(a.idx === st.origen)));
+    $$("#almacenesBox button").forEach(b => b.classList.toggle("activo", +b.dataset.alm === st.origen));
   }
 
   function nodoCercano(pt, tolerancia) {
@@ -173,10 +206,12 @@
       if (st.compSel != null) { if (compDe[i] !== st.compSel) opac = 0.15; else radio = 6; }
       if (st.resultado && !enRuta.has(i)) opac = Math.min(opac, 0.35);
       if (i === st.origen) { color = C.origen; radio = 8; opac = 1; }
+      else if (st.criticos.has(i)) { color = C.critico; radio = 8; opac = 1; }
       else if (enRuta.has(i)) { color = C.destino; radio = 7; opac = 1; }
       marcadores[i].setStyle({ fillColor: color, radius: radio, fillOpacity: opac, opacity: opac });
       capaNodos.addLayer(marcadores[i]);
     });
+    pintarAlmacenes();
   }
 
   function dibujarAristas() {
@@ -206,18 +241,27 @@
     if (st.tab !== "sim") return abrirPopup(i);
     if (st.modo === "origen") { fijarOrigen(i); return ponerModo("destino"); }
     if (st.modo === "destino") alternarDestino(i);
-    else if (st.modo === "destino") alternarDestino(i);
+    else if (st.modo === "critico") alternarCritico(i);
     else abrirPopup(i);
   }
   function fijarOrigen(i) {
     st.destinos = st.destinos.filter(d => d !== i);
+    st.criticos.delete(i);
     st.origen = i;
+    if (st.modo === "origen") ponerModo("destino");
     invalidar();
   }
   function alternarDestino(i) {
-    if (i === st.origen) return abrirPopup(i);
+    if (i === st.origen || esAlmacen(i)) return abrirPopup(i);
     const k = st.destinos.indexOf(i);
-    if (k >= 0) st.destinos.splice(k, 1); else st.destinos.push(i);
+    if (k >= 0) { st.destinos.splice(k, 1); st.criticos.delete(i); } else st.destinos.push(i);
+    invalidar();
+  }
+  // Colegio en situación crítica: si no era destino, se agrega; se atiende antes que el resto
+  function alternarCritico(i) {
+    if (i === st.origen || esAlmacen(i)) return abrirPopup(i);
+    if (st.criticos.has(i)) st.criticos.delete(i);
+    else { st.criticos.add(i); if (!st.destinos.includes(i)) st.destinos.push(i); }
     invalidar();
   }
   function invalidar() {
@@ -227,8 +271,10 @@
   }
 
   function abrirPopup(i) {
+    if (esAlmacen(i)) return popupAlmacen(i);
     const n = nodos[i];
     const esDest = st.destinos.includes(i);
+    const esCrit = st.criticos.has(i);
     const vec = adyKm[i].slice().sort((a, b) => a[1] - b[1])
       .map(([v, w]) => `<div>• <a data-ir="${v}">${ids[v]} ${esc(nodos[v].nom)}</a> — ${fmt(w)} km</div>`).join("");
     const t = tramoDe(n.id);
@@ -236,11 +282,13 @@
       <div class="pop">
         <h3>${esc(n.nom)}</h3>
         <div class="meta">ID ${n.id} · Cód. ${n.cod}<br>${esc(n.dis)} · ${esc(n.niv)}<br>${esc(n.dir)}<br>
+          <b>${alumnosTxt(n)}</b> <small>(SIAGIE 2025)</small><br>
           Tramo: <b style="color:${t.color}">${t.nombre}</b> · Grado ${adyKm[i].length} · Componente #${compDe[i] + 1} (${tamanos[compDe[i]]} nodos)<br>
           Congestión de la zona: <b style="color:${COLOR_ZONA[zonas[n.dis]]}">${zonas[n.dis]}</b></div>
         <div class="acciones">
           <button data-acc="origen" style="background:${C.origen}">${i === st.origen ? "Es el origen" : "Fijar origen"}</button>
           <button data-acc="destino" style="background:${C.destino}">${esDest ? "Quitar destino" : "Agregar destino"}</button>
+          <button data-acc="critico" style="background:${C.critico}">${esCrit ? "Quitar crítico" : "Crítico"}</button>
         </div>
         <div class="vec"><b>Vecinos (${adyKm[i].length})</b>${vec || "<div>Sin vecinos</div>"}</div>
       </div>`;
@@ -248,11 +296,21 @@
     const el = p.getElement();
     el.querySelector('[data-acc="origen"]').onclick = () => { fijarOrigen(i); mapa.closePopup(); };
     el.querySelector('[data-acc="destino"]').onclick = () => { if (i !== st.origen) { alternarDestino(i); mapa.closePopup(); } };
+    el.querySelector('[data-acc="critico"]').onclick = () => { if (i !== st.origen) { alternarCritico(i); mapa.closePopup(); } };
     el.querySelectorAll("[data-ir]").forEach(a => (a.onclick = () => irA(+a.dataset.ir, true)));
   }
 
+  function popupAlmacen(i) {
+    const a = P(i);
+    const html = `<div class="pop"><h3>${esc(a.nom)}</h3>
+      <div class="meta">${esc(a.dis)} · ubicación propuesta por el equipo<br>Conectado a sus 3 colegios más cercanos en el grafo</div>
+      <div class="acciones"><button data-acc="origen" style="background:${C.origen}">${i === st.origen ? "Es el origen" : "Usar como origen"}</button></div></div>`;
+    const p = L.popup({ maxWidth: 260 }).setLatLng(ll(i)).setContent(html).openOn(mapa);
+    p.getElement().querySelector('[data-acc="origen"]').onclick = () => { fijarOrigen(i); mapa.closePopup(); };
+  }
+
   function irA(i, popup) {
-    const n = nodos[i];
+    const n = P(i);
     mapa.flyTo([n.lat, n.lon], Math.max(mapa.getZoom(), 15), { duration: 0.6 });
     if (popup) mapa.once("moveend", () => abrirPopup(i));
   }
@@ -265,9 +323,11 @@
       ob.textContent = "Ninguno. Haz clic en un nodo (modo «Fijar origen») o búscalo.";
       ob.onclick = null;
     } else {
-      const n = nodos[st.origen];
+      const n = P(st.origen);
       ob.className = "origen";
-      ob.innerHTML = `<b>${n.id}</b> · ${esc(n.nom)}<br><small>${esc(n.dis)}</small>`;
+      ob.innerHTML = esAlmacen(st.origen)
+        ? `<span class="ico-alm">${SVG_ALMACEN}</span><b>${esc(n.nom)}</b><br><small>${esc(n.dis)}</small>`
+        : `<b>${n.id}</b> · ${esc(n.nom)}<br><small>${esc(n.dis)}</small>`;
       ob.onclick = () => irA(st.origen, true);
     }
     const ul = $("#destinos");
@@ -278,13 +338,14 @@
       const cO = st.origen != null ? compDe[st.origen] : null;
       ul.innerHTML = st.destinos.map(d => {
         const inacc = cO != null && compDe[d] !== cO;
-        return `<li title="${esc(nodos[d].nom)}${inacc ? " — inaccesible desde el origen (otra componente)" : ""}">
+        const crit = st.criticos.has(d);
+        return `<li class="${crit ? "critico" : ""}" title="${esc(nodos[d].nom)}${crit ? " — situación crítica" : ""}${inacc ? " — inaccesible desde el origen (otra componente)" : ""}">
           <span data-ver="${d}">${inacc ? "⚠ " : ""}${ids[d]} ${esc(nodos[d].nom)}</span>
+          <button data-crit="${d}" class="b-crit" aria-label="Marcar como crítico" title="${crit ? "Quitar crítico" : "Marcar como crítico"}">!</button>
           <button data-quitar="${d}" aria-label="Quitar">×</button></li>`;
       }).join("");
-      ul.querySelectorAll("[data-quitar]").forEach(b => (b.onclick = () => {
-        st.destinos = st.destinos.filter(x => x !== +b.dataset.quitar); invalidar();
-      }));
+      ul.querySelectorAll("[data-quitar]").forEach(b => (b.onclick = () => alternarDestino(+b.dataset.quitar)));
+      ul.querySelectorAll("[data-crit]").forEach(b => (b.onclick = () => alternarCritico(+b.dataset.crit)));
       ul.querySelectorAll("[data-ver]").forEach(s => (s.onclick = () => irA(+s.dataset.ver, true)));
     }
     $("#btnEjecutar").disabled = st.origen == null || st.destinos.length === 0;
@@ -311,7 +372,8 @@
     }
     invalidar();
   };
-  $("#btnLimpiar").onclick = () => { st.origen = null; st.destinos = []; invalidar(); };
+  $("#btnLimpiar").onclick = () => { st.origen = null; st.destinos = []; st.criticos.clear(); invalidar(); };
+  $("#chkGrafo").onchange = e => { st.verGrafo = e.target.checked; if (st.resultado) dibujarRuta(false); };
   $("#btnEjecutar").onclick = () => ejecutar();
 
   // ---------------------------------------------------------------- buscador
@@ -328,7 +390,7 @@
                      : sinTildes(n.nom).includes(q) || sinTildes(n.dis).includes(q);
       if (ok) sugIdx.push(i);
     }
-    if (num && w2i.has(+q)) { const e = w2i.get(+q); sugIdx = [e, ...sugIdx.filter(x => x !== e)].slice(0, 10); }
+    if (num && w2i.has(+q) && w2i.get(+q) < nodos.length) { const e = w2i.get(+q); sugIdx = [e, ...sugIdx.filter(x => x !== e)].slice(0, 10); }
     sugSel = 0;
     sug.innerHTML = sugIdx.length
       ? sugIdx.map((i, k) => `<li data-i="${i}" class="${k === 0 ? "sel" : ""}"><span><b>${ids[i]}</b> ${esc(nodos[i].nom)}</span><small>${esc(nodos[i].dis)} · ${esc(nodos[i].niv)}</small></li>`).join("")
@@ -350,6 +412,7 @@
     sug.hidden = true; inp.value = "";
     if (st.modo === "origen") fijarOrigen(i);
     else if (st.modo === "destino" && i !== st.origen && !st.destinos.includes(i)) alternarDestino(i);
+    else if (st.modo === "critico" && i !== st.origen && !st.criticos.has(i)) alternarCritico(i);
     irA(i, st.modo === "info");
   }
 
@@ -362,13 +425,17 @@
     btn.textContent = "Calculando…";
     await nextFrame();
     try {
-      const r = JSON.parse(py.simular(ids[st.origen], st.destinos.map(d => ids[d]), JSON.stringify(escenario())));
+      const criticos = st.destinos.filter(d => st.criticos.has(d)).map(d => ids[d]);
+      const r = JSON.parse(py.simular(ids[st.origen], st.destinos.map(d => ids[d]), JSON.stringify(escenario()), criticos));
+      r.calles = null;        // geometría por calles reales (OSRM), se completa después
+      r.fuenteTiempo = "estimado";
       st.resultado = r;
       st.legSel = null;
       dibujarAristas();
       pintarNodos();
-      dibujarRuta();
+      dibujarRuta(true);
       renderResultado();
+      cargarCalles(r);        // asíncrono: no bloquea la simulación
     } catch (e) {
       console.error(e);
       alert("Error en Python: " + e.message);
@@ -385,29 +452,79 @@
     $("#resultado").hidden = true;
   }
 
-  function dibujarRuta() {
+  // Puntos de un tramo: por calles reales (OSRM) si ya llegaron; si no, el camino del grafo
+  const ptsLeg = (r, k) => (r.calles ? r.calles[k] : r.entregas[k].camino.map(ll));
+
+  function dibujarRuta(encuadrar) {
+    detenerAnimacion();
     capaRuta.clearLayers();
     polisLeg = [];
     const r = st.resultado;
+    const conCalles = !!r.calles;
     r.entregas.forEach((e, k) => {
-      const pts = e.camino.map(i => [nodos[i].lat, nodos[i].lon]);
+      const pts = ptsLeg(r, k);
+      // camino que eligió Bellman-Ford en el grafo (línea punteada) cuando se piden ambos
+      if (conCalles && st.verGrafo) {
+        L.polyline(e.camino.map(ll), { color: "#E6E8E6", weight: 2, opacity: 0.7, dashArray: "4 6", interactive: false }).addTo(capaRuta);
+      }
       const halo = L.polyline(pts, { color: "#080708", weight: 8, opacity: 0.8, interactive: false }).addTo(capaRuta);
       const p = L.polyline(pts, { color: C.ruta, weight: 4, opacity: 0.95, bubblingMouseEvents: false }).addTo(capaRuta);
-      p.bindTooltip(`Tramo ${k + 1}: ${fmt(e.costo)} ${unidad()}`, { sticky: true });
+      p.bindTooltip(`Tramo ${k + 1}: ${fmt(e.costo)} ${unidad()} · ${minTxt(e.viajeMin)} de viaje`, { sticky: true });
       p.on("click", () => seleccionarLeg(k));
-      e.camino.slice(1, -1).forEach(i => L.circleMarker([nodos[i].lat, nodos[i].lon], {
-        renderer: render, radius: 3, color: "#b45309", weight: 1, fillColor: "#fde68a", fillOpacity: 1, interactive: false,
-      }).addTo(capaRuta));
-      polisLeg.push({ halo, p });
+      if (!conCalles || st.verGrafo) {
+        e.camino.slice(1, -1).forEach(i => L.circleMarker(ll(i), {
+          renderer: render, radius: 3, color: "#b45309", weight: 1, fillColor: "#fde68a", fillOpacity: 1, interactive: false,
+        }).addTo(capaRuta));
+      }
+      polisLeg.push({ halo, p, pts });
     });
-    L.marker([nodos[st.origen].lat, nodos[st.origen].lon], {
-      icon: L.divIcon({ className: "", html: `<div class="num-icono origen" style="width:26px;height:26px">O</div>`, iconSize: [26, 26] }),
-      zIndexOffset: 1000,
-    }).bindTooltip(`Origen: ${esc(nodos[st.origen].nom)}`).on("click", () => abrirPopup(st.origen)).addTo(capaRuta);
-    r.marcadoresNum = r.entregas.map((e, k) => L.marker([nodos[e.destino].lat, nodos[e.destino].lon], {
-      icon: iconoNum(k, false), zIndexOffset: 900,
-    }).bindTooltip(`${k + 1}. ${esc(nodos[e.destino].nom)}`).on("click", () => seleccionarLeg(k)).addTo(capaRuta));
-    mapa.fitBounds(L.latLngBounds(r.ruta.map(i => [nodos[i].lat, nodos[i].lon])), { padding: [40, 40] });
+    if (!esAlmacen(st.origen)) {   // un almacén ya tiene su propio ícono
+      L.marker(ll(st.origen), {
+        icon: L.divIcon({ className: "", html: `<div class="num-icono origen" style="width:26px;height:26px">O</div>`, iconSize: [26, 26] }),
+        zIndexOffset: 1000,
+      }).bindTooltip(`Origen: ${esc(P(st.origen).nom)}`).on("click", () => abrirPopup(st.origen)).addTo(capaRuta);
+    }
+    r.marcadoresNum = r.entregas.map((e, k) => L.marker(ll(e.destino), {
+      icon: iconoNum(k, false, e.critico), zIndexOffset: 900,
+    }).bindTooltip(`${k + 1}. ${esc(P(e.destino).nom)}${e.critico ? " (crítico)" : ""}`).on("click", () => seleccionarLeg(k)).addTo(capaRuta));
+    if (encuadrar) mapa.fitBounds(L.latLngBounds(r.ruta.map(ll)), { padding: [40, 40] });
+    if (st.legSel != null) { const k = st.legSel; st.legSel = null; seleccionarLeg(k, false); }
+  }
+
+  // ---------------------------------------------------------------- OSRM (calles reales)
+  // Servidor público y gratuito de OSRM. Respeta el sentido de las calles (perfil «driving»).
+  // Solo dibuja y mide el tiempo: el ORDEN de visita lo sigue decidiendo el voraz + Bellman-Ford.
+  async function cargarCalles(r) {
+    const paradas = [st.origen, ...r.entregas.map(e => e.destino)];
+    if (paradas.length < 2) return;
+    const calles = [], segundos = [], metros = [];
+    try {
+      for (let ini = 0; ini < paradas.length - 1; ini += 50) {          // bloques de 50 tramos
+        const tramo = paradas.slice(ini, ini + 51);
+        const coords = tramo.map(i => `${P(i).lon.toFixed(6)},${P(i).lat.toFixed(6)}`).join(";");
+        const resp = await fetch(`${OSRM}${coords}?overview=false&steps=true&geometries=geojson`);
+        const data = await resp.json();
+        if (data.code !== "Ok") throw new Error(data.code);
+        for (const leg of data.routes[0].legs) {
+          const pts = [];
+          leg.steps.forEach(s => s.geometry.coordinates.forEach(([lon, lat]) => pts.push([lat, lon])));
+          calles.push(pts); segundos.push(leg.duration); metros.push(leg.distance);
+        }
+      }
+    } catch (err) {
+      console.warn("OSRM no disponible, se usa el tiempo estimado:", err);
+      if (st.resultado === r) { r.fuenteTiempo = "sin-osrm"; renderResultado(); }
+      return;
+    }
+    if (st.resultado !== r) return;                 // el usuario ya cambió la simulación
+    r.calles = calles;
+    r.fuenteTiempo = "osrm";
+    r.entregas.forEach((e, k) => {
+      e.viajeMin = (segundos[k] / 60) * r.factorTrafico;
+      e.kmCalle = metros[k] / 1000;
+    });
+    dibujarRuta(false);
+    renderResultado();
   }
 
   function renderResultado() {
@@ -421,9 +538,15 @@
     }
     if (r.pendientes.length) al.push(`<div class="alerta">Quedaron ${r.pendientes.length} destinos sin planificar.</div>`);
     $("#alertas").innerHTML = al.join("");
+    const viaje = r.entregas.reduce((a, e) => a + e.viajeMin, 0);
+    const descarga = r.entregas.reduce((a, e) => a + e.descargaMin, 0);
+    const alumnos = r.entregas.reduce((a, e) => a + (e.alumnos || 0), 0);
+    const sinDato = r.entregas.filter(e => e.alumnos == null).length;
+    const nCrit = r.entregas.filter(e => e.critico).length;
     $("#kTotal").textContent = `${fmt(r.distanciaTotal)} ${unidad()}`;
-    $("#kEntregas").textContent = r.entregas.length;
-    $("#kSaltos").textContent = r.ruta.length - 1;
+    $("#kTiempo").textContent = minTxt(viaje + descarga);
+    $("#kEntregas").textContent = r.entregas.length + (nCrit ? ` (${nCrit} crít.)` : "");
+    $("#kAlumnos").textContent = alumnos.toLocaleString("es-PE") + (sinDato ? "*" : "");
     const iters = r.entregas.reduce((a, e) => a + e.iteraciones, 0);
     const relaj = r.entregas.reduce((a, e) => a + e.relajaciones, 0);
     const esc_ = escenario();
@@ -436,6 +559,17 @@
         <span>🕒 ${esc(esc_.hora)}</span><span>📅 ${esc(esc_.dia)}</span><span>🌦 ${esc(esc_.clima)}</span>
         ${esc_.zonas ? "<span>🚦 Congestión por distrito</span>" : ""}</div>`;
     }
+    // Tiempo de reparto
+    const fuente = { osrm: "OSRM, calles reales", estimado: "calculando con OSRM…", "sin-osrm": `estimado a ${25} km/h (OSRM no respondió)` }[r.fuenteTiempo];
+    const salida = esc_.metrica === "trafico" ? esc_.hora : null;
+    html += `<div class="d-grupo"><div class="d-titulo">Tiempo de reparto</div>
+      ${fila(`Viaje <small>(${fuente}${r.factorTrafico !== 1 ? ` × ${r.factorTrafico.toFixed(2)} tráfico` : ""})</small>`, minTxt(viaje))}
+      ${fila(`Descarga <small>(10 min + 2 min/100 alumnos)</small>`, minTxt(descarga))}
+      ${r.fuenteTiempo === "osrm" ? fila("Distancia por calles", `${r.entregas.reduce((a, e) => a + e.kmCalle, 0).toFixed(1)} km`) : ""}
+      ${fila("Tiempo total", minTxt(viaje + descarga), "positivo")}
+      ${salida ? fila(`Salida ${salida} → fin estimado`, horaMas(salida, viaje + descarga)) : ""}
+      ${sinDato ? `<p class="nota">* ${sinDato} colegio(s) sin dato de alumnos en SIAGIE 2025.</p>` : ""}</div>`;
+
     html += `<div class="d-grupo"><div class="d-titulo">Bellman-Ford</div>
       ${fila("Ejecuciones", r.entregas.length)}
       ${fila("Iteraciones totales", iters)}
@@ -456,21 +590,27 @@
         ${veredicto}</div>`;
     }
     $("#comparacion").innerHTML = html;
+    let reloj = 0;
     $("#entregas").innerHTML = r.entregas.map((e, k) => {
       const n = nodos[e.destino];
       const sig = e.candidatos[1];
-      return `<li data-k="${k}">
-        <div><div class="nom">${n.id} · ${esc(n.nom)}</div>
-        <div class="det">desde ${ids[e.desde]} · ${e.camino.length - 2} nodos intermedios · BF: ${e.iteraciones} iter., ${e.relajaciones} relaj.
-        ${sig ? `<br>Elegido sobre ${ids[sig.idx]} (${fmt(sig.dist)} ${unidad()}) — el más cercano de ${e.candidatos.length} pendientes` : ""}</div></div>
-        <div class="km">${fmt(e.costo)} ${unidad()}</div></li>`;
+      reloj += e.viajeMin;
+      const llegada = reloj;
+      reloj += e.descargaMin;
+      const desde = esAlmacen(e.desde) ? P(e.desde).nom : ids[e.desde];
+      return `<li data-k="${k}" class="${e.critico ? "critico" : ""}">
+        <div><div class="nom">${e.critico ? `<span class="tag-crit">CRÍTICO</span> ` : ""}${n.id} · ${esc(n.nom)}</div>
+        <div class="det">${alumnosTxt(n)} · llega en ${minTxt(llegada)}${salida ? ` (${horaMas(salida, llegada)})` : ""} · descarga ${minTxt(e.descargaMin)}
+        <br>desde ${esc(desde)} · ${e.camino.length - 2} nodos intermedios · BF: ${e.iteraciones} iter., ${e.relajaciones} relaj.
+        ${sig ? `<br>Elegido sobre ${ids[sig.idx]} (${fmt(sig.dist)} ${unidad()}) — el más cercano de ${e.candidatos.length} ${e.critico ? "críticos" : "pendientes"}` : ""}</div></div>
+        <div class="km">${fmt(e.costo)} ${unidad()}<small>${minTxt(e.viajeMin)}</small></div></li>`;
     }).join("");
     $$("#entregas li").forEach(li => (li.onclick = () => seleccionarLeg(+li.dataset.k)));
     $("#barra").style.width = "0";
     $("#btnPlay").textContent = "▶ Animar recorrido";
   }
 
-  function seleccionarLeg(k) {
+  function seleccionarLeg(k, encuadrar = true) {
     st.legSel = st.legSel === k ? null : k;
     polisLeg.forEach(({ p, halo }, j) => {
       const on = st.legSel == null || j === st.legSel;
@@ -478,18 +618,29 @@
       halo.setStyle({ opacity: on ? 0.8 : 0 });
     });
     $$("#entregas li").forEach((li, j) => li.classList.toggle("activo", j === st.legSel));
-    if (st.legSel != null) {
-      const e = st.resultado.entregas[k];
-      mapa.fitBounds(L.latLngBounds(e.camino.map(i => [nodos[i].lat, nodos[i].lon])), { padding: [60, 60], maxZoom: 16 });
+    if (st.legSel != null && encuadrar) {
+      mapa.fitBounds(L.latLngBounds(polisLeg[k].pts), { padding: [60, 60], maxZoom: 16 });
     }
+  }
+
+  function minTxt(m) {
+    if (m == null || !Number.isFinite(m)) return "–";
+    const h = Math.floor(m / 60), mm = Math.round(m % 60);
+    return h ? `${h} h ${String(mm).padStart(2, "0")} min` : `${Math.round(m)} min`;
+  }
+  function horaMas(hhmm, minutos) {
+    const [h, m] = hhmm.split(":").map(Number);
+    const t = Math.round(h * 60 + m + minutos);
+    const dias = Math.floor(t / 1440);
+    return `${String(Math.floor(t / 60) % 24).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}${dias ? ` (+${dias} d)` : ""}`;
   }
 
   // ---------------------------------------------------------------- animación
   let anim = null;
-  function iconoNum(k, hecho) {
+  function iconoNum(k, hecho, critico) {
     return L.divIcon({
       className: "", iconSize: [22, 22],
-      html: `<div class="num-icono${hecho ? " hecho" : ""}" style="width:22px;height:22px">${hecho ? "✓" : k + 1}</div>`,
+      html: `<div class="num-icono${hecho ? " hecho" : ""}${critico ? " critico" : ""}" style="width:22px;height:22px">${hecho ? "✓" : k + 1}</div>`,
     });
   }
 
@@ -507,13 +658,15 @@
     detenerAnimacion();
     const r = st.resultado;
     const pts = [], finLeg = [];
+    // el camión sigue las calles reales si OSRM respondió; si no, el camino del grafo
     r.entregas.forEach((e, k) => {
-      (k === 0 ? e.camino : e.camino.slice(1)).forEach(i => pts.push(L.latLng(nodos[i].lat, nodos[i].lon)));
+      const leg = ptsLeg(r, k);
+      (k === 0 ? leg : leg.slice(1)).forEach(p => pts.push(L.latLng(p[0], p[1])));
       finLeg.push(pts.length - 1);
     });
     const acum = [0];
     for (let i = 1; i < pts.length; i++) acum.push(acum[i - 1] + mapa.distance(pts[i - 1], pts[i]));
-    r.marcadoresNum.forEach((m, k) => m.setIcon(iconoNum(k, false)));
+    r.marcadoresNum.forEach((m, k) => m.setIcon(iconoNum(k, false, r.entregas[k].critico)));
     $$("#entregas li").forEach(li => li.classList.remove("hecho"));
     camion = L.marker(pts[0], {
       icon: L.divIcon({ className: "", html: `<div class="camion">🚚</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }),
@@ -592,7 +745,7 @@
     else if (st.colorPor === "comp") items = tamanos.map((n, k) => [PALETA_COMP[Math.min(k, PALETA_COMP.length - 1)], `C${k + 1}: ${n}`]);
     else if (st.colorPor === "zona") items = Object.entries(COLOR_ZONA).map(([z, c]) => [c, `Congestión ${z}`]);
     else items = [["hsl(220,80%,66%)", "grado bajo"], ["hsl(120,80%,58%)", "medio"], ["hsl(20,80%,50%)", "grado ≥ 12"]];
-    items.push([C.origen, "Origen"], [C.destino, "Destino"]);
+    items.push([C.origen, "Origen"], [C.destino, "Destino"], [C.critico, "Crítico"]);
     $("#leyenda").innerHTML = items.map(([c, t]) => `<span><i class="punto" style="background:${c}"></i>${esc(t)}</span>`).join("");
   }
 

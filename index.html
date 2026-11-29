@@ -6,7 +6,7 @@
   <title>EduRed</title>
   <meta name="description" content="Simulador interactivo de distribución de donaciones entre 1500 II.EE. públicas de Lima. Algoritmos en Python (Pyodide): UFDS, Bellman-Ford y voraz.">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
-  <link rel="stylesheet" href="css/styles.css?v=4">
+  <link rel="stylesheet" href="css/styles.css?v=6">
 </head>
 <body>
   <aside id="panel">
@@ -45,6 +45,7 @@
         <div class="segmento" id="modoClic">
           <button data-modo="origen">Fijar origen</button>
           <button data-modo="destino" class="activo">Agregar destino</button>
+          <button data-modo="critico">Crítico</button>
           <button data-modo="info">Solo ver info</button>
         </div>
       </div>
@@ -60,10 +61,13 @@
       <div class="bloque">
         <div class="etq">Origen</div>
         <div id="origenBox" class="origen vacio"></div>
+        <div class="etq sub">Salir desde un almacén</div>
+        <div id="almacenesBox" class="almacenes"></div>
       </div>
 
       <div class="bloque">
         <div class="etq">Destinos <span id="nDest" class="pill">0</span></div>
+        <p class="nota">Pulsa <b class="txt-crit">!</b> en un destino (o usa el modo «Crítico») para marcar colegios en situación crítica: se atienden primero.</p>
         <ul id="destinos" class="chips"></ul>
         <div class="fila">
           <button id="btnAleatorio" class="sec">+ 8 aleatorios</button>
@@ -75,10 +79,11 @@
 
       <div id="resultado" hidden>
         <div id="alertas"></div>
-        <div class="kpis">
-          <div class="kpi"><span id="kTotal">–</span><small>costo total</small></div>
+        <div class="kpis k4">
+          <div class="kpi"><span id="kTotal">–</span><small>costo (grafo)</small></div>
+          <div class="kpi"><span id="kTiempo">–</span><small>tiempo de reparto</small></div>
           <div class="kpi"><span id="kEntregas">–</span><small>entregas</small></div>
-          <div class="kpi"><span id="kSaltos">–</span><small>tramos recorridos</small></div>
+          <div class="kpi"><span id="kAlumnos">–</span><small>alumnos beneficiados</small></div>
         </div>
         <div id="comparacion" class="detalles"></div>
 
@@ -89,6 +94,7 @@
           </label>
         </div>
         <div class="progreso"><div id="barra"></div></div>
+        <label class="check"><input type="checkbox" id="chkGrafo"> Mostrar también el camino del grafo (Bellman-Ford, punteado)</label>
 
         <div class="etq">Orden de distribución (clic para ver el tramo)</div>
         <ol id="entregas" class="entregas"></ol>
@@ -130,7 +136,7 @@
       <ul id="listaComp" class="comp-lista"></ul>
     </section>
 
-    <footer class="pie">Mapa © colaboradores de OpenStreetMap</footer>
+    <footer class="pie">Mapa © colaboradores de OpenStreetMap · Rutas: OSRM · Alumnos: MINEDU, SIAGIE 2025</footer>
   </aside>
 
   <main id="mapa" aria-label="Mapa del grafo"></main>
@@ -138,6 +144,6 @@
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
-  <script src="js/app.js?v=7"></script>
+  <script src="js/app.js?v=8"></script>
 </body>
 </html>

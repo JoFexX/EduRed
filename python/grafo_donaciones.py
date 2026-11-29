@@ -8,11 +8,13 @@ Toda la lógica del proyecto
   * Modelo de tráfico (hora, tipo de día, clima y congestión por distrito)
   * UFDS - Quick-Union ponderado (componentes conexas)
   * Bellman-Ford + reconstrucción del camino
-  * Algoritmo voraz de distribución (siempre el destino pendiente más cercano)
-
-La interfaz web ejecuta ESTE MISMO archivo en el navegador con Pyodide
+  * Algoritmo voraz de distribución (siempre el destino pendiente más cercano;
+    los colegios en situación crítica se atienden primero)
+  * Almacenes fijos (nodos extra conectados a los colegios más cercanos)
+  * Tiempo de reparto (viaje + descarga según la cantidad de alumnos)
 """
 import json
+import math
 
 # ============================================================
 # 1. Datos y tramos de cada integrante
@@ -24,25 +26,49 @@ TRAMOS = [
     ("Gabriel", 1126, 1500, "#4682b4"),
 ]
 
-nodos = []       # dicts con id, nom, dis, lat, lon, ...
-aristas = []     # [origen, destino, distancia_km, factor_trafico_08, peso_08]
+# Almacenes fijos (ubicaciones propuestas por el equipo, no son datos oficiales).
+# Se agregan al grafo como nodos extra: índices 1500, 1501, ...
+ALMACENES = [
+    {"id": 9001, "nom": "Almacén Norte", "dis": "INDEPENDENCIA", "lat": -11.9905, "lon": -77.0590},
+    {"id": 9002, "nom": "Almacén Centro", "dis": "LIMA", "lat": -12.0560, "lon": -77.0370},
+    {"id": 9003, "nom": "Almacén Este", "dis": "ATE", "lat": -12.0300, "lon": -76.9300},
+    {"id": 9004, "nom": "Almacén Sur", "dis": "VILLA EL SALVADOR", "lat": -12.2000, "lon": -76.9400},
+]
+VECINOS_ALMACEN = 3   # cada almacén se conecta con sus 3 colegios más cercanos
+
+nodos = []       # colegios: dicts con id, nom, dis, lat, lon, alu
+puntos = []      # colegios + almacenes (los índices del grafo)
+aristas = []     # origen, destino, distancia_km, factor_trafico_08, peso_08
+enlaces_alm = [] # (índice almacén, índice colegio, km)
 labels = []      # índice -> nombre
 ids = []         # índice -> ID_Nodo
 w2i = {}         # ID_Nodo -> índice
 G_KM = []        # grafo con peso = distancia_km
 
 
+def haversine_km(a, b):
+    r = 6371.0
+    la1, lo1, la2, lo2 = map(math.radians, (a["lat"], a["lon"], b["lat"], b["lon"]))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(h))
+
+
 def cargar(texto_json):
-    """Carga data/grafo.json (generado por scripts/exportar_datos.py) y arma G_KM."""
-    global nodos, aristas, labels, ids, w2i, G_KM
+    global nodos, puntos, aristas, enlaces_alm, labels, ids, w2i, G_KM
     data = json.loads(texto_json)
     nodos = data["nodos"]
     aristas = data["aristas"]
+    puntos = nodos + ALMACENES
     labels, ids, w2i = [], [], {}
-    for fila in nodos:
+    for fila in puntos:
         w2i[fila["id"]] = len(labels)
         labels.append(fila["nom"])
         ids.append(fila["id"])
+    enlaces_alm = []
+    for k, alm in enumerate(ALMACENES):
+        a = len(nodos) + k
+        cercanos = sorted((haversine_km(alm, nodos[i]), i) for i in range(len(nodos)))[:VECINOS_ALMACEN]
+        enlaces_alm += [(a, i, km) for km, i in cercanos]
     G_KM = construir_grafo({"metrica": "km"})
     return len(nodos), len(aristas)
 
@@ -51,10 +77,10 @@ def cargar(texto_json):
 # 2. Modelo de tráfico
 #    peso = distancia_km x f_hora x f_dia x f_clima x f_zona
 # ============================================================
-# factor de la hora y qué tan hora punta es (0 = nada, 1 = máxima)
+# factor de la hora y que tan hora punta es (0 = nada, 1 = máxima)
 HORAS = {
     "06:00": (1.3, 0.3),
-    "08:00": (2.0, 1.0),   # coincide con factor_trafico_08 del dataset
+    "08:00": (2.0, 1.0),
     "11:00": (1.4, 0.4),
     "13:00": (1.6, 0.6),
     "15:00": (1.3, 0.3),
@@ -88,34 +114,36 @@ def nivel_zona(distrito):
 
 
 def factor_zona(u, v, pico):
-    """Recargo por congestión del distrito: mayor en hora punta."""
-    extra = (EXTRA_ZONA[nivel_zona(nodos[u]["dis"])] + EXTRA_ZONA[nivel_zona(nodos[v]["dis"])]) / 2
+    """Recargo por congestion del distrito: mayor en hora punta."""
+    extra = (EXTRA_ZONA[nivel_zona(puntos[u]["dis"])] + EXTRA_ZONA[nivel_zona(puntos[v]["dis"])]) / 2
     return 1 + extra * pico
 
 
-def peso_arista(fila, escenario, u, v):
-    origen, destino, km, f08, p08 = fila
-    metrica = escenario.get("metrica", "km")
-    if metrica == "km":
+def factor_global(escenario):
+    """Factor de hora x día x clima (sin zona). Se usa para ajustar los tiempos de OSRM."""
+    if escenario.get("metrica") != "trafico":
+        return 1.0
+    f_hora, _ = HORAS[escenario.get("hora", "08:00")]
+    return f_hora * DIAS[escenario.get("dia", "Laborable")] * CLIMAS[escenario.get("clima", "Despejado")]
+
+
+def peso_arista(km, escenario, u, v):
+    if escenario.get("metrica", "km") == "km":
         return km
-    if metrica == "peso08":
-        return round(p08, 2)
     # metrica == "trafico"
-    f_hora, pico = HORAS[escenario.get("hora", "08:00")]
-    f = f_hora * DIAS[escenario.get("dia", "Laborable")] * CLIMAS[escenario.get("clima", "Despejado")]
+    _, pico = HORAS[escenario.get("hora", "08:00")]
+    f = factor_global(escenario)
     if escenario.get("zonas", True):
         f *= factor_zona(u, v, pico)
     return km * f
 
 
 def construir_grafo(escenario):
-    """Lista de adyacencia no dirigida: G[u] = [(v, peso), ...]."""
-    n = len(nodos)
-    G = [[] for _ in range(n)]
-    for fila in aristas:
-        u = w2i[fila[0]]
-        v = w2i[fila[1]]
-        w = peso_arista(fila, escenario, u, v)
+    """Lista de adyacencia no dirigida (colegios + almacenes)."""
+    G = [[] for _ in range(len(puntos))]
+    enlaces = [(w2i[f[0]], w2i[f[1]], f[2]) for f in aristas] + enlaces_alm
+    for u, v, km in enlaces:
+        w = peso_arista(km, escenario, u, v)
         if w < 0:
             raise ValueError("Se encontró un peso negativo.")
         G[u].append((v, w))
@@ -125,7 +153,6 @@ def construir_grafo(escenario):
 
 # ============================================================
 # 3. UFDS - Quick-Union ponderado
-#    s[i] < 0 indica raíz y -s[i] es el tamaño del grupo
 # ============================================================
 def find(s, a):
     i = a
@@ -218,22 +245,29 @@ def reconstruir_camino(pred, origen, destino):
 # ============================================================
 # 5. Algoritmo voraz de distribución
 # ============================================================
-def planificar_distribucion(G, origen_idx, destinos_idx):
+def planificar_distribucion(G, origen_idx, destinos_idx, criticos_idx=()):
+    """Voraz: siempre el destino pendiente más cercano.
+    Si hay colegios en situación crítica, primero se elige entre ellos."""
     pendientes = set(destinos_idx)
+    criticos = set(criticos_idx) & pendientes
     actual = origen_idx
     ruta = [actual]
     entregas = []
     distancia_total = 0
-    # Bellman-Ford desde cada punto de partida (se reutiliza para comparar órdenes)
+    # Bellman-Ford desde cada punto de partida (se reutiliza para comparar ordenes)
     cache_bf = {}
 
     while pendientes:
         dist, pred, iteraciones, relajaciones = bellman_ford(G, actual)
         cache_bf[actual] = dist
 
+        # prioridad: mientras queden críticos alcanzables, solo se elige entre ellos
+        candidatos_validos = [c for c in criticos if dist[c] < float("inf")]
+        grupo = candidatos_validos if candidatos_validos else pendientes
+
         mejor_destino = -1
         menor_distancia = float("inf")
-        for destino in sorted(pendientes):
+        for destino in sorted(grupo):
             if dist[destino] < menor_distancia:
                 menor_distancia = dist[destino]
                 mejor_destino = destino
@@ -246,7 +280,7 @@ def planificar_distribucion(G, origen_idx, destinos_idx):
 
         ruta.extend(camino[1:])
         distancia_total += menor_distancia
-        candidatos = sorted(((dist[p], p) for p in pendientes))
+        candidatos = sorted(((dist[p], p) for p in grupo))
         entregas.append({
             "desde": actual,
             "destino": mejor_destino,
@@ -254,16 +288,18 @@ def planificar_distribucion(G, origen_idx, destinos_idx):
             "costo": menor_distancia,
             "iteraciones": iteraciones,
             "relajaciones": relajaciones,
+            "critico": mejor_destino in criticos,
             "candidatos": [{"idx": p, "dist": d} for d, p in candidatos],
         })
         pendientes.remove(mejor_destino)
+        criticos.discard(mejor_destino)
         actual = mejor_destino
 
     return ruta, entregas, distancia_total, pendientes, cache_bf
 
 
 def costo_orden_fijo(G, origen_idx, destinos_idx, cache_bf=None):
-    """Costo de visitar los destinos en el orden dado (para comparar con el voraz)."""
+    """Costo de visitar los destinos en el orden dado para comparar con el voraz."""
     cache_bf = cache_bf or {}
     actual = origen_idx
     total = 0
@@ -295,13 +331,35 @@ def _num(x):
     return None if x == float("inf") else x
 
 
-def simular(origen_id, destinos_ids, escenario_json):
+# ============================================================
+# 6.1 Tiempo de reparto
+# ============================================================
+VELOCIDAD_KMH = 25          # velocidad media urbana si no hay datos de calles (OSRM)
+DESCARGA_BASE_MIN = 10      # minutos fijos por entrega
+DESCARGA_POR_100_ALU = 2    # minutos extra por cada 100 alumnos
+DESCARGA_SIN_DATO_MIN = 15  # si el colegio no tiene dato de alumnos
+
+
+def tiempo_descarga(idx):
+    alu = puntos[idx].get("alu")
+    if alu is None:
+        return DESCARGA_SIN_DATO_MIN
+    return min(60, DESCARGA_BASE_MIN + DESCARGA_POR_100_ALU * alu / 100)
+
+
+def tiempo_viaje_estimado(costo):
+    """costo ya incluye el tráfico si la métrica es «trafico» (km equivalentes)."""
+    return costo / VELOCIDAD_KMH * 60
+
+
+def simular(origen_id, destinos_ids, escenario_json, criticos_ids=()):
     """Valida con UFDS, planifica con voraz + Bellman-Ford y devuelve el resultado en JSON."""
     import time
     escenario = json.loads(escenario_json)
     G = grafo_de(escenario)
     origen_idx = w2i[int(origen_id)]
     destinos_idx = [w2i[int(x)] for x in destinos_ids]
+    criticos_idx = [w2i[int(x)] for x in criticos_ids]
 
     # 1) Validación de conectividad con UFDS
     s, _ = componentes(G)
@@ -309,14 +367,18 @@ def simular(origen_id, destinos_ids, escenario_json):
     alcanzables = [d for d in destinos_idx if find(s, d) == raiz]
     inaccesibles = [d for d in destinos_idx if find(s, d) != raiz]
 
-    # 2) Voraz + Bellman-Ford
+    # 2) Voraz + Bellman-Ford (críticos primero)
     t0 = time.perf_counter()
-    ruta, entregas, total, pendientes, cache = planificar_distribucion(G, origen_idx, alcanzables)
+    ruta, entregas, total, pendientes, cache = planificar_distribucion(G, origen_idx, alcanzables, criticos_idx)
     ms = (time.perf_counter() - t0) * 1000
     fijo = costo_orden_fijo(G, origen_idx, alcanzables, cache)
 
+    # 3) Tiempo de reparto estimado (la web lo reemplaza por el de OSRM si está disponible)
     for e in entregas:
         e["candidatos"] = [{"idx": c["idx"], "dist": _num(c["dist"])} for c in e["candidatos"]]
+        e["viajeMin"] = tiempo_viaje_estimado(e["costo"])
+        e["descargaMin"] = tiempo_descarga(e["destino"])
+        e["alumnos"] = puntos[e["destino"]].get("alu")
     return json.dumps({
         "ruta": ruta,
         "entregas": entregas,
@@ -325,16 +387,27 @@ def simular(origen_id, destinos_ids, escenario_json):
         "inaccesibles": inaccesibles,
         "alcanzables": alcanzables,
         "costoFijo": _num(fijo),
+        "factorTrafico": factor_global(escenario),
         "ms": ms,
     })
 
 
+def info_almacenes():
+    return json.dumps([dict(a, idx=w2i[a["id"]]) for a in ALMACENES])
+
+
 def info_componentes():
-    """Componente de cada nodo (0 = la más grande) y tamaños."""
-    s, tamaños = componentes(G_KM)
-    raices = sorted({find(s, i) for i in range(len(G_KM))}, key=lambda r: s[r])
+    """Componente de cada punto (0 = la más grande) y tamaños contando solo colegios."""
+    s, _ = componentes(G_KM)
+    n = len(nodos)
+    cuenta = {}
+    for i in range(n):
+        r = find(s, i)
+        cuenta[r] = cuenta.get(r, 0) + 1
+    raices = sorted(cuenta, key=lambda r: -cuenta[r])
     indice = {r: k for k, r in enumerate(raices)}
-    return json.dumps({"compDe": [indice[find(s, i)] for i in range(len(G_KM))], "tamanos": tamaños})
+    return json.dumps({"compDe": [indice.get(find(s, i), 0) for i in range(len(G_KM))],
+                       "tamanos": [cuenta[r] for r in raices]})
 
 
 def subgrafo_tramo(ini, fin):
@@ -342,7 +415,7 @@ def subgrafo_tramo(ini, fin):
     vecinos = set()
     for u in mios:
         for v, w in G_KM[u]:
-            if v not in mios:
+            if v not in mios and v < len(nodos):   # los almacenes no cuentan como vecinos
                 vecinos.add(v)
     return mios, vecinos
 
@@ -399,8 +472,9 @@ if __name__ == "__main__":
     ruta_json = Path(__file__).resolve().parent.parent / "data" / "grafo.json"
     n, m = cargar(ruta_json.read_text(encoding="utf-8"))
     print("Nodos:", n, "| Aristas:", m)
-    _, tam = componentes(G_KM)
+    tam = json.loads(info_componentes())["tamanos"]
     print("Componentes conexas:", len(tam), tam)
+    print("Almacenes:", ", ".join(a["nom"] for a in ALMACENES))
 
     ORIGEN_ID = 210
     DESTINOS_ID = [297, 1297, 1193, 710, 78, 58, 1077, 120, 103]
