@@ -3,7 +3,7 @@
 Interfaz web interactiva para el grafo de 1500 II.EE. públicas de Lima.
 
 **Todo el código de algoritmos está en Python**: `python/grafo_donaciones.py`
-(UFDS, Bellman-Ford, reconstrucción de caminos, voraz de distribución, modelo de tráfico
+(UFDS, Kruskal para unir componentes, Bellman-Ford, reconstrucción de caminos, voraz de distribución, modelo de tráfico
 y resumen por tramo). La web ejecuta ese mismo archivo en el navegador con
 [Pyodide](https://pyodide.org) (Python compilado a WebAssembly), así que no hace falta
 servidor ni pagar hosting. JavaScript solo dibuja el mapa y maneja los clics.
@@ -49,8 +49,22 @@ Solo usa la librería estándar.
     - Congestión por distrito (alta / media / baja), mayor en hora punta. Como varía por
       arista, puede cambiar la ruta y no solo el costo.
     Los factores son supuestos del modelo y se ajustan en la sección 2 del archivo Python.
-- **Explorar grafo**: nodos de un solo color o coloreados por componente, grado o congestión.
-- **Conectividad**: las 6 componentes del UFDS; clic para resaltarlas.
+- **Explorar grafo**: resumen de qué significa cada color del mapa y de los niveles de congestión
+  por distrito (recargo y distritos de cada nivel).
+- **Conectividad**: las 6 componentes del grafo original (UFDS) y las **aristas puente** que las unen.
+
+## Unión de componentes (Kruskal restringido)
+
+`kruskal_puentes()` en `python/grafo_donaciones.py` une las 6 componentes **sin borrar ni modificar**
+las 3758 aristas originales:
+
+1. El Union-Find se inicializa con las aristas originales (6 componentes).
+2. Candidatas: solo pares `(u, v)` con `find(u) != find(v)`; peso = distancia Haversine (la misma
+   fórmula de `distancia_km` del dataset; con tráfico se aplica `peso_arista` igual que al resto).
+3. Se ordenan por peso y se toma la más corta que une dos componentes distintas (`union`).
+4. Se detiene cuando queda 1 componente: se añaden exactamente **5 aristas** (16.899 km en total).
+
+Después, `simular` valida con UFDS sobre el grafo unificado, así que cualquier origen llega a cualquier destino.
 
 ## Estructura
 

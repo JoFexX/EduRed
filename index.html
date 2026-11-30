@@ -6,7 +6,7 @@
   <title>EduRed</title>
   <meta name="description" content="Simulador interactivo de distribución de donaciones entre 1500 II.EE. públicas de Lima. Algoritmos en Python (Pyodide): UFDS, Bellman-Ford y voraz.">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
-  <link rel="stylesheet" href="css/styles.css?v=9">
+  <link rel="stylesheet" href="css/styles.css?v=11">
 </head>
 <body>
   <aside id="panel">
@@ -105,29 +105,31 @@
     <!-- ============ EXPLORAR ============ -->
     <section class="vista" id="tab-explorar">
       <div class="bloque">
-        <div class="etq">Colorear nodos por</div>
-        <div class="segmento" id="colorPor">
-          <button data-color="unico" class="activo">Único</button>
-          <button data-color="comp">Componente</button>
-          <button data-color="grado">Grado</button>
-          <button data-color="zona">Congestión</button>
-        </div>
+        <div class="etq">Qué significa cada color</div>
+        <ul id="leyColores" class="ley-lista"></ul>
       </div>
       <div class="bloque">
-        <label class="check"><input type="checkbox" id="chkAristas" checked> Mostrar aristas</label>
-        <label class="check"><input type="checkbox" id="chkMapa" checked> Mostrar mapa de fondo (OpenStreetMap)</label>
+        <div class="etq">Congestión por distrito</div>
+        <div id="leyCongestion" class="ley-cong"></div>
       </div>
-      <div id="leyenda" class="leyenda"></div>
     </section>
 
     <!-- ============ CONECTIVIDAD ============ -->
     <section class="vista" id="tab-conect">
-      <p class="nota">UFDS (Quick-Union ponderado) sobre el grafo completo. Haz clic en una componente para resaltarla en el mapa.</p>
+      <p class="nota">UFDS (Quick-Union ponderado) sobre el grafo original y unión de sus componentes con Kruskal.</p>
       <div class="kpis">
         <div class="kpi"><span id="cNodos">–</span><small>nodos</small></div>
-        <div class="kpi"><span id="cAristas">–</span><small>aristas</small></div>
+        <div class="kpi"><span id="cAristas">–</span><small>aristas (orig. + puente)</small></div>
         <div class="kpi"><span id="cComp">–</span><small>componentes</small></div>
       </div>
+
+      <div class="bloque">
+        <div class="etq">Aristas puente (Kruskal) <span id="puentesTotal" class="pill"></span></div>
+        <ul id="listaPuentes" class="puentes-lista"></ul>
+      </div>
+
+      <div class="etq">Componentes del grafo original</div>
+      <p class="nota">Clic en una componente para resaltarla en el mapa.</p>
       <ul id="listaComp" class="comp-lista"></ul>
     </section>
 
@@ -139,6 +141,6 @@
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
-  <script src="js/app.js?v=11"></script>
+  <script src="js/app.js?v=15"></script>
 </body>
 </html>

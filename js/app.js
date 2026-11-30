@@ -4,7 +4,7 @@
 (() => {
   "use strict";
 
-  const C = { origen: "#16a34a", destino: "#DF2935", critico: "#b026ff", gris: "#6b6f6b", ruta: "#f59e0b" };
+  const C = { origen: "#16a34a", destino: "#DF2935", critico: "#b026ff", gris: "#6b6f6b", ruta: "#f59e0b", puente: "#22d3ee" };
   const OSRM = "https://router.project-osrm.org/route/v1/driving/";
   // Ícono de almacén (SVG propio)
   const SVG_ALMACEN = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor"
@@ -17,13 +17,13 @@
 
   // ---------------------------------------------------------------- estado
   // puntos = colegios (0..1499) + almacenes (1500..); P(i) devuelve cualquiera de ellos
-  let py, nodos, almacenes, puntos, aristas, ids, w2i, adyKm, compDe, tamanos, zonas;
+  let py, nodos, almacenes, puntos, aristas, ids, w2i, adyKm, compDe, compOrig, tamanos, puentes, zonas, extraZona;
   const P = i => puntos[i];
   const esAlmacen = i => i >= nodos.length;
   const ll = i => [puntos[i].lat, puntos[i].lon];
   const st = {
     tab: "sim", metrica: "km", modo: "destino", origen: null, destinos: [], criticos: new Set(), verGrafo: false,
-    colorPor: "unico", aristas: true, compSel: null,
+    compSel: null,
     resultado: null, legSel: null,
   };
 
@@ -80,16 +80,20 @@
       adyKm[u].push([v, km]); adyKm[v].push([u, km]);
     }
 
-    ({ compDe, tamanos } = JSON.parse(py.info_componentes()));
+    // compDe: componentes tras unir con Kruskal (todas = 0, valida rutas)
+    // compOrig / tamanos: las 6 componentes del grafo original (para mostrarlas)
+    ({ compDe, compOrig, tamanos, puentes } = JSON.parse(py.info_componentes()));
+    for (const p of puentes) { adyKm[p.u].push([p.v, p.km, true]); adyKm[p.v].push([p.u, p.km, true]); }
     const op = JSON.parse(py.opciones_trafico());
     zonas = op.zonas;
+    extraZona = op.extraZona;
     llenarSelect("#tHora", op.horas, "18:00");
     llenarSelect("#tDia", op.dias);
     llenarSelect("#tClima", op.climas);
 
     crearMarcadores();
     crearAlmacenes();
-    construirExplorar();
+    construirResumen();
     construirConectividad();
     renderSeleccion();
     refrescarVista();
@@ -189,23 +193,15 @@
     return dMin <= tolerancia + (mejor != null ? marcadores[mejor].getRadius() : 0) ? mejor : null;
   }
 
-  function colorBase(i) {
-    if (st.colorPor === "comp") return PALETA_COMP[Math.min(compDe[i], PALETA_COMP.length - 1)];
-    if (st.colorPor === "zona") return COLOR_ZONA[zonas[nodos[i].dis]];
-    if (st.colorPor === "grado") {
-      const t = Math.min(adyKm[i].length / 12, 1);
-      return `hsl(${220 - t * 200}, 80%, ${66 - t * 16}%)`;
-    }
-    return COLOR_NODO;
-  }
+
 
   function pintarNodos() {
     const enRuta = new Set(st.destinos);
     if (st.origen != null) enRuta.add(st.origen);
     capaNodos.clearLayers();
     nodos.forEach((n, i) => {
-      let color = colorBase(i), radio = 4, opac = 0.95;
-      if (st.compSel != null) { if (compDe[i] !== st.compSel) opac = 0.15; else radio = 6; }
+      let color = COLOR_NODO, radio = 4, opac = 0.95;
+      if (st.compSel != null) { if (compOrig[i] !== st.compSel) opac = 0.15; else radio = 6; }
       if (st.resultado && !enRuta.has(i)) opac = Math.min(opac, 0.35);
       if (i === st.origen) { color = C.origen; radio = 8; opac = 1; }
       else if (st.criticos.has(i)) { color = C.critico; radio = 8; opac = 1; }
@@ -218,19 +214,20 @@
 
   function dibujarAristas() {
     capaAristas.clearLayers();
-    if (!st.aristas) return;
     const segs = [];
     for (const [o, d] of aristas) {
       const u = w2i.get(o), v = w2i.get(d);
       segs.push([[nodos[u].lat, nodos[u].lon], [nodos[v].lat, nodos[v].lon]]);
     }
     L.polyline(segs, { renderer: render, color: "#4b4f5a", weight: 1, opacity: st.resultado ? 0.25 : 0.6, interactive: false }).addTo(capaAristas);
+    // Aristas puente añadidas por Kruskal para unir las componentes
+    const segsP = puentes.map(p => [ll(p.u), ll(p.v)]);
+    L.polyline(segsP, { renderer: render, color: C.puente, weight: 3, dashArray: "6 5", opacity: st.resultado ? 0.5 : 0.95, interactive: false }).addTo(capaAristas);
   }
 
   function refrescarVista() {
     dibujarAristas();
     pintarNodos();
-    renderLeyenda();
   }
 
   // ---------------------------------------------------------------- interacción con nodos
@@ -274,13 +271,13 @@
     const esDest = st.destinos.includes(i);
     const esCrit = st.criticos.has(i);
     const vec = adyKm[i].slice().sort((a, b) => a[1] - b[1])
-      .map(([v, w]) => `<div>• <a data-ir="${v}">${ids[v]} ${esc(nodos[v].nom)}</a> — ${fmt(w)} km</div>`).join("");
+      .map(([v, w, puente]) => `<div>• <a data-ir="${v}">${ids[v]} ${esc(nodos[v].nom)}</a> — ${fmt(w)} km${puente ? ` <b class="tag-puente">puente</b>` : ""}</div>`).join("");
     const html = `
       <div class="pop">
         <h3>${esc(n.nom)}</h3>
         <div class="meta">ID ${n.id} · Cód. ${n.cod}<br>${esc(n.dis)} · ${esc(n.niv)}<br>${esc(n.dir)}<br>
           <b>${alumnosTxt(n)}</b> <small>(SIAGIE 2025)</small><br>
-          Grado ${adyKm[i].length} · Componente #${compDe[i] + 1} (${tamanos[compDe[i]]} nodos)<br>
+          Grado ${adyKm[i].length} · Componente original #${compOrig[i] + 1} (${tamanos[compOrig[i]]} nodos)<br>
           Congestión de la zona: <b style="color:${COLOR_ZONA[zonas[n.dis]]}">${zonas[n.dis]}</b></div>
         <div class="acciones">
           <button data-acc="origen" style="background:${C.origen}">${i === st.origen ? "Es el origen" : "Fijar origen"}</button>
@@ -641,8 +638,9 @@
 
   function minTxt(m) {
     if (m == null || !Number.isFinite(m)) return "–";
-    const h = Math.floor(m / 60), mm = Math.round(m % 60);
-    return h ? `${h} h ${String(mm).padStart(2, "0")} min` : `${Math.round(m)} min`;
+    const total = Math.round(m);                      // redondear primero evita «3 h 60 min»
+    const h = Math.floor(total / 60), mm = total % 60;
+    return h ? `${h} h ${String(mm).padStart(2, "0")} min` : `${total} min`;
   }
   function horaMas(hhmm, minutos) {
     const [h, m] = hhmm.split(":").map(Number);
@@ -728,34 +726,63 @@
   }
 
   // ---------------------------------------------------------------- explorar
-  function construirExplorar() {
-    $$("#colorPor button").forEach(b => (b.onclick = () => {
-      $$("#colorPor button").forEach(x => x.classList.toggle("activo", x === b));
-      st.colorPor = b.dataset.color;
-      refrescarVista();
-    }));
-    $("#chkAristas").onchange = e => { st.aristas = e.target.checked; dibujarAristas(); };
-    $("#chkMapa").onchange = e => (e.target.checked ? fondo.addTo(mapa) : mapa.removeLayer(fondo));
-  }
+  function construirResumen() {
+    const punto = c => `<i class="sw-punto" style="background:${c}"></i>`;
+    const linea = (c, extra = "") => `<i class="sw-linea" style="border-top-color:${c};${extra}"></i>`;
+    const colores = [
+      [punto(COLOR_NODO), "Colegio", "Institución educativa pública (nodo del grafo)."],
+      [punto(C.origen), "Origen", "Punto de salida del reparto."],
+      [punto(C.destino), "Destino", "Colegio que recibirá donaciones."],
+      [punto(C.critico), "Crítico", "Colegio en situación crítica: se atiende antes que el resto."],
+      [`<i class="sw-alm">${SVG_ALMACEN}</i>`, "Almacén", "Ubicación fija desde donde puede salir el reparto."],
+      [linea("#4b4f5a"), "Arista", "Conexión original entre dos colegios (distancia_km)."],
+      [linea(C.puente, "border-top-style:dashed"), "Arista puente", "Añadida por Kruskal para unir componentes separadas."],
+      [linea(C.ruta), "Ruta de reparto", "Recorrido por calles reales (OSRM) en el orden del voraz."],
+      [linea("#E6E8E6", "border-top-style:dashed"), "Camino del grafo", "Camino de Bellman-Ford (opcional, punteado)."],
+      [`<i class="sw-num">1</i>`, "Número de entrega", "Orden de visita; se pone verde al pasar el camión."],
+    ];
+    $("#leyColores").innerHTML = colores.map(([sw, t, d]) =>
+      `<li><span class="sw">${sw}</span><span><b>${t}</b><small>${d}</small></span></li>`).join("");
 
-  function renderLeyenda() {
-    let items = [];
-    if (st.colorPor === "unico") items = [[COLOR_NODO, "Colegio"]];
-    else if (st.colorPor === "comp") items = tamanos.map((n, k) => [PALETA_COMP[Math.min(k, PALETA_COMP.length - 1)], `C${k + 1}: ${n}`]);
-    else if (st.colorPor === "zona") items = Object.entries(COLOR_ZONA).map(([z, c]) => [c, `Congestión ${z}`]);
-    else items = [["hsl(220,80%,66%)", "grado bajo"], ["hsl(120,80%,58%)", "medio"], ["hsl(20,80%,50%)", "grado ≥ 12"]];
-    items.push([C.origen, "Origen"], [C.destino, "Destino"], [C.critico, "Crítico"]);
-    $("#leyenda").innerHTML = items.map(([c, t]) => `<span><i class="punto" style="background:${c}"></i>${esc(t)}</span>`).join("");
+    const porNivel = { alta: [], media: [], baja: [] };
+    for (const [dis, nivel] of Object.entries(zonas)) porNivel[nivel].push(dis);
+    const colegios = nivel => nodos.filter(n => zonas[n.dis] === nivel).length;
+    const titulo = { alta: "Alta", media: "Media", baja: "Baja" };
+    $("#leyCongestion").innerHTML = ["alta", "media", "baja"].map(nivel => {
+      const pct = Math.round((extraZona[nivel] || 0) * 100);
+      const lista = porNivel[nivel].sort((a, b) => a.localeCompare(b, "es"));
+      return `<details class="cong ${nivel}" style="--c:${COLOR_ZONA[nivel]}">
+        <summary><i class="sw-punto" style="background:${COLOR_ZONA[nivel]}"></i>
+          <b>${titulo[nivel]}</b><span class="cong-pct">${pct ? `+${pct} %` : "sin recargo"}</span>
+          <small>${lista.length} distritos · ${colegios(nivel)} colegios</small></summary>
+        <p>${lista.map(esc).join(" · ")}</p></details>`;
+    }).join("");
   }
 
   // ---------------------------------------------------------------- conectividad
   function construirConectividad() {
     $("#cNodos").textContent = nodos.length;
-    $("#cAristas").textContent = aristas.length;
-    $("#cComp").textContent = tamanos.length;
+    $("#cAristas").textContent = `${aristas.length} + ${puentes.length}`;
+    $("#cComp").textContent = `${tamanos.length} → ${compDe.length ? new Set(compDe.slice(0, nodos.length)).size : 1}`;
+
+    // Aristas puente (Kruskal restringido a componentes distintas)
+    const totalP = puentes.reduce((s, p) => s + p.km, 0);
+    $("#puentesTotal").textContent = `${puentes.length} aristas · ${totalP.toFixed(3)} km`;
+    const ulP = $("#listaPuentes");
+    ulP.innerHTML = puentes.map((p, k) => `<li data-p="${k}">
+        <span class="p-num">${k + 1}</span>
+        <span class="p-txt"><b>${ids[p.u]} – ${ids[p.v]}</b>
+          <small>${esc(nodos[p.u].nom)} ↔ ${esc(nodos[p.v].nom)}</small>
+          <small>Componente ${p.cu + 1} ↔ Componente ${p.cv + 1}</small></span>
+        <b class="p-km">${p.km.toFixed(3)} km</b></li>`).join("");
+    ulP.querySelectorAll("li").forEach(li => (li.onclick = () => {
+      const p = puentes[+li.dataset.p];
+      mapa.fitBounds(L.latLngBounds([ll(p.u), ll(p.v)]), { padding: [80, 80], maxZoom: 16 });
+    }));
+
     const ul = $("#listaComp");
     ul.innerHTML = tamanos.map((n, k) => {
-      const distritos = [...new Set(nodos.filter((_, i) => compDe[i] === k).map(x => x.dis))].slice(0, 3).join(", ");
+      const distritos = [...new Set(nodos.filter((_, i) => compOrig[i] === k).map(x => x.dis))].slice(0, 3).join(", ");
       return `<li data-k="${k}"><span><span class="punto" style="background:${PALETA_COMP[Math.min(k, PALETA_COMP.length - 1)]}"></span>
         Componente ${k + 1}<br><small class="nota">${esc(distritos)}</small></span><b>${n} nodos</b></li>`;
     }).join("");
@@ -765,7 +792,7 @@
       ul.querySelectorAll("li").forEach(x => x.classList.toggle("activo", +x.dataset.k === st.compSel));
       pintarNodos();
       if (st.compSel != null) {
-        mapa.fitBounds(L.latLngBounds(nodos.filter((_, i) => compDe[i] === k).map(n => [n.lat, n.lon])), { padding: [60, 60], maxZoom: 15 });
+        mapa.fitBounds(L.latLngBounds(nodos.filter((_, i) => compOrig[i] === k).map(n => [n.lat, n.lon])), { padding: [60, 60], maxZoom: 15 });
       }
     }));
   }

@@ -255,3 +255,43 @@ button { font: inherit; cursor: pointer; }
   #mapa { height: 55vh; grid-row: 1; }
   #panel { grid-row: 2; border-right: 0; border-top: 1px solid var(--borde); overflow: visible; }
 }
+
+/* Aristas puente (Kruskal) */
+.puentes-lista { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 5px; }
+.puentes-lista li { display: flex; align-items: center; gap: 9px; padding: 7px 8px; border-radius: 8px; cursor: pointer;
+  background: rgba(34, 211, 238, .07); border: 1px solid rgba(34, 211, 238, .3); border-left: 3px solid #22d3ee; }
+.puentes-lista li:hover { background: rgba(34, 211, 238, .14); }
+.p-num { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+  background: #22d3ee; color: #080708; font: 700 11px/1 system-ui, sans-serif; }
+.p-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.p-txt b { font-size: 12.5px; }
+.p-txt small { font-size: 11px; color: var(--suave); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-km { flex: none; font-size: 12px; color: #67e8f9; }
+.tag-puente { background: rgba(34, 211, 238, .2); color: #67e8f9; border-radius: 4px; padding: 0 5px; font-size: 10px; }
+.linea-puente { width: 18px; height: 0; border-top: 3px dashed #22d3ee; display: inline-block; }
+
+/* Resumen de colores y congestión */
+.ley-lista { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.ley-lista li { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; background: var(--capa); }
+.ley-lista li > span:last-child { display: flex; flex-direction: column; min-width: 0; }
+.ley-lista b { font-size: 12.5px; }
+.ley-lista small { font-size: 11.5px; color: var(--suave); }
+.sw { flex: none; width: 30px; display: grid; place-items: center; }
+.sw-punto { width: 12px; height: 12px; border-radius: 50%; border: 1px solid #080708; display: inline-block; flex: none; }
+.sw-linea { width: 26px; height: 0; border-top: 3px solid; display: inline-block; }
+.sw-alm { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: #fff;
+  background: #3a3f4b; border: 1px solid #9aa3b2; }
+.sw-alm svg { width: 14px; height: 14px; }
+.sw-num { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font: 700 11px/1 system-ui, sans-serif;
+  background: var(--destino); color: #fff; border: 2px solid #fff; font-style: normal; }
+
+.ley-cong { display: flex; flex-direction: column; gap: 6px; }
+.cong { border: 1px solid var(--borde); border-left: 3px solid var(--c); border-radius: 8px; background: var(--capa); }
+.cong summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; cursor: pointer; list-style: none; }
+.cong summary::-webkit-details-marker { display: none; }
+.cong summary::after { content: "▾"; margin-left: 4px; color: var(--suave); transition: transform .15s; }
+.cong[open] summary::after { transform: rotate(180deg); }
+.cong summary b { font-size: 13px; }
+.cong-pct { font: 700 11.5px/1 system-ui, sans-serif; padding: 3px 7px; border-radius: 99px; color: #080708; background: var(--c); }
+.cong summary small { margin-left: auto; color: var(--suave); font-size: 11.5px; }
+.cong p { margin: 0; padding: 0 10px 10px; font-size: 11.5px; color: var(--suave); line-height: 1.6; }

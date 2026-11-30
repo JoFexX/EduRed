@@ -40,6 +40,9 @@ nodos = []       # colegios: dicts con id, nom, dis, lat, lon, alu
 puntos = []      # colegios + almacenes (los índices del grafo)
 aristas = []     # origen, destino, distancia_km, factor_trafico_08, peso_08
 enlaces_alm = [] # (índice almacén, índice colegio, km)
+puentes = []     # (índice u, índice v, km) aristas añadidas por Kruskal para unir componentes
+comp_original = []  # tamaños de las componentes ANTES de unificar (solo colegios)
+raiz_original = []  # raíz UFDS de cada colegio ANTES de unificar
 labels = []      # índice -> nombre
 ids = []         # índice -> ID_Nodo
 w2i = {}         # ID_Nodo -> índice
@@ -69,6 +72,9 @@ def cargar(texto_json):
         a = len(nodos) + k
         cercanos = sorted((haversine_km(alm, nodos[i]), i) for i in range(len(nodos)))[:VECINOS_ALMACEN]
         enlaces_alm += [(a, i, km) for km, i in cercanos]
+    # Unir las componentes separadas (las aristas originales no se tocan)
+    unificar_componentes()
+    _cache_grafos.clear()
     G_KM = construir_grafo({"metrica": "km"})
     return len(nodos), len(aristas)
 
@@ -139,9 +145,10 @@ def peso_arista(km, escenario, u, v):
 
 
 def construir_grafo(escenario):
-    """Lista de adyacencia no dirigida (colegios + almacenes)."""
+    """Lista de adyacencia no dirigida (colegios + almacenes + aristas puente).
+    Las aristas puente usan la misma fórmula de peso que las originales (peso_arista)."""
     G = [[] for _ in range(len(puntos))]
-    enlaces = [(w2i[f[0]], w2i[f[1]], f[2]) for f in aristas] + enlaces_alm
+    enlaces = [(w2i[f[0]], w2i[f[1]], f[2]) for f in aristas] + enlaces_alm + puentes
     for u, v, km in enlaces:
         w = peso_arista(km, escenario, u, v)
         if w < 0:
@@ -181,6 +188,61 @@ def componentes(G):
             union(s, u, v)
     tamaños = sorted([-x for x in s if x < 0], reverse=True)
     return s, tamaños
+
+
+def kruskal_puentes():
+    """
+    Kruskal restringido (voraz + Union-Find) para UNIR las componentes del grafo original.
+
+    A diferencia de un MST desde cero:
+      * el UFDS se inicializa con las 3758 aristas originales (6 componentes), que se mantienen;
+      * solo son candidatas las parejas (u, v) con find(u) != find(v), es decir, de componentes distintas;
+      * el peso de cada candidata es la distancia Haversine entre sus coordenadas
+        (la misma fórmula de distancia_km del dataset);
+      * se detiene en cuanto queda 1 componente  ->  se añaden (componentes - 1) = 5 aristas.
+    Devuelve (result, tamaños_antes, raiz_antes).
+    """
+    V = len(nodos)
+    parent = [-1] * V                       # UFDS Quick-Union ponderado
+    for o, d, *_ in aristas:                # aristas originales: no se modifican
+        union(parent, w2i[o], w2i[d])
+    raiz_antes = [find(parent, u) for u in range(V)]
+    tam_antes = sorted([-x for x in parent if x < 0], reverse=True)
+    num_comp = len(tam_antes)
+
+    # Candidatas: solo entre nodos de componentes distintas
+    grupos = {}
+    for u in range(V):
+        grupos.setdefault(raiz_antes[u], []).append(u)
+    claves = list(grupos)
+    graph = []
+    for a in range(len(claves)):
+        for b in range(a + 1, len(claves)):
+            for u in grupos[claves[a]]:
+                for v in grupos[claves[b]]:
+                    graph.append((u, v, haversine_km(nodos[u], nodos[v])))
+
+    # Kruskal: ordenar por peso y tomar la más barata que una dos componentes distintas
+    graph = sorted(graph, key=lambda item: item[2])
+    result = []
+    i = 0
+    while num_comp > 1:
+        u, v, w = graph[i]
+        i = i + 1
+        x = find(parent, u)
+        y = find(parent, v)
+        if x != y:
+            result.append((u, v, w))
+            union(parent, x, y)
+            num_comp -= 1
+    return result, tam_antes, raiz_antes
+
+
+def unificar_componentes():
+    """Calcula las aristas puente y actualiza el estado global."""
+    global puentes, comp_original, raiz_original
+    puentes, comp_original, raiz_original = kruskal_puentes()
+    return puentes
 
 
 def subgrafo(G, conjunto):
@@ -396,18 +458,33 @@ def info_almacenes():
     return json.dumps([dict(a, idx=w2i[a["id"]]) for a in ALMACENES])
 
 
-def info_componentes():
-    """Componente de cada punto (0 = la más grande) y tamaños contando solo colegios."""
-    s, _ = componentes(G_KM)
+def _indice_componentes(raiz_de):
+    """raíz de cada colegio -> (índice de componente 0 = la más grande, tamaños)."""
     n = len(nodos)
     cuenta = {}
     for i in range(n):
-        r = find(s, i)
-        cuenta[r] = cuenta.get(r, 0) + 1
+        cuenta[raiz_de(i)] = cuenta.get(raiz_de(i), 0) + 1
     raices = sorted(cuenta, key=lambda r: -cuenta[r])
     indice = {r: k for k, r in enumerate(raices)}
-    return json.dumps({"compDe": [indice.get(find(s, i), 0) for i in range(len(G_KM))],
-                       "tamanos": [cuenta[r] for r in raices]})
+    comp = [indice[raiz_de(i)] for i in range(n)] + [0] * (len(puntos) - n)  # almacenes: en la principal
+    return comp, [cuenta[r] for r in raices]
+
+
+def info_componentes():
+    """
+    Componentes ANTES de unificar (grafo original: 6) y DESPUÉS (con las aristas puente: 1).
+    compDe se usa para validar rutas (después); compOrig y tamanos para mostrar las 6 originales.
+    """
+    s, _ = componentes(G_KM)
+    comp_desp, tam_desp = _indice_componentes(lambda i: find(s, i))
+    comp_orig, tam_orig = _indice_componentes(lambda i: raiz_original[i])
+    return json.dumps({
+        "compDe": comp_desp,
+        "tamanosDespues": tam_desp,
+        "compOrig": comp_orig,
+        "tamanos": tam_orig,
+        "puentes": [{"u": u, "v": v, "km": km, "cu": comp_orig[u], "cv": comp_orig[v]} for u, v, km in puentes],
+    })
 
 
 def subgrafo_tramo(ini, fin):
@@ -460,6 +537,7 @@ def opciones_trafico():
         "dias": list(DIAS.keys()),
         "climas": list(CLIMAS.keys()),
         "zonas": {n["dis"]: nivel_zona(n["dis"]) for n in nodos},
+        "extraZona": EXTRA_ZONA,
     })
 
 
@@ -471,9 +549,17 @@ if __name__ == "__main__":
 
     ruta_json = Path(__file__).resolve().parent.parent / "data" / "grafo.json"
     n, m = cargar(ruta_json.read_text(encoding="utf-8"))
-    print("Nodos:", n, "| Aristas:", m)
-    tam = json.loads(info_componentes())["tamanos"]
-    print("Componentes conexas:", len(tam), tam)
+    print("Nodos:", n, "| Aristas originales:", m)
+    info = json.loads(info_componentes())
+    print("Componentes conexas (original):", len(info["tamanos"]), info["tamanos"])
+    print(f"\nKruskal - {len(puentes)} aristas puente añadidas:")
+    tot_weight = 0
+    for u, v, w in puentes:
+        tot_weight += w
+        print(f"{ids[u]} - {ids[v]}: {w:.3f} km  ({labels[u]} - {labels[v]})")
+    print("Costo total de los puentes:", round(tot_weight, 3), "km")
+    print("Componentes conexas (después):", len(info["tamanosDespues"]), info["tamanosDespues"])
+    print("Aristas totales:", m + len(puentes))
     print("Almacenes:", ", ".join(a["nom"] for a in ALMACENES))
 
     ORIGEN_ID = 210
