@@ -36,7 +36,8 @@ Solo usa la librería estándar.
   orden de entregas, el costo de cada tramo, iteraciones/relajaciones de Bellman-Ford,
   comparar con el orden en que se eligieron los destinos y **animar el recorrido**.
   - Salir desde un **almacén** fijo o desde cualquier colegio.
-  - Marcar colegios en **situación crítica**: el voraz los atiende primero.
+  - Marcar colegios en **situación crítica** (también desde la etiqueta al pasar el cursor);
+    el voraz los atiende primero. «+ 8 aleatorios» incluye entre 1 y 3 críticos.
   - **Tiempo de reparto** = viaje (OSRM × factor de tráfico) + descarga (10 min + 2 min por
     cada 100 alumnos, máx. 60 min). Muestra la hora de llegada a cada colegio.
 - **Peso de las aristas**:
@@ -48,8 +49,7 @@ Solo usa la librería estándar.
     - Congestión por distrito (alta / media / baja), mayor en hora punta. Como varía por
       arista, puede cambiar la ruta y no solo el costo.
     Los factores son supuestos del modelo y se ajustan en la sección 2 del archivo Python.
-- **Explorar grafo**: colorear por integrante, componente, grado o congestión; ver el
-  subgrafo de cada tramo (Josue, Alexs, Maria, Gabriel) y su resumen (sección 9 del notebook).
+- **Explorar grafo**: nodos de un solo color o coloreados por componente, grado o congestión.
 - **Conectividad**: las 6 componentes del UFDS; clic para resaltarlas.
 
 ## Estructura

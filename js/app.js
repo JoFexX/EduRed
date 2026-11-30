@@ -4,17 +4,14 @@
 (() => {
   "use strict";
 
-  const TRAMOS = [
-    { nombre: "Josue",   ini: 1,    fin: 375,  color: "#e0b100" },
-    { nombre: "Alexs",   ini: 376,  fin: 750,  color: "#ff4500" },
-    { nombre: "Maria",   ini: 751,  fin: 1125, color: "#2e8b57" },
-    { nombre: "Gabriel", ini: 1126, fin: 1500, color: "#4682b4" },
-  ];
   const C = { origen: "#16a34a", destino: "#DF2935", critico: "#b026ff", gris: "#6b6f6b", ruta: "#f59e0b" };
   const OSRM = "https://router.project-osrm.org/route/v1/driving/";
   // Ícono de almacén (SVG propio)
   const SVG_ALMACEN = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor"
     d="M12 2 1 7v15h4V11h14v11h4V7L12 2zm-5 11v3h4v-3H7zm6 0v3h4v-3h-4zm-6 5v4h4v-4H7zm6 0v4h4v-4h-4z"/></svg>`;
+  const SVG_ALUMNOS = `<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="currentColor"
+    d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM9 13c-3.3 0-7 1.6-7 4.5V20h14v-2.5C16 14.6 12.3 13 9 13zm8 0c-.5 0-1 0-1.6.1 1.6 1.1 2.6 2.6 2.6 4.4V20h4v-2.5c0-2.9-3-4.5-5-4.5z"/></svg>`;
+  const COLOR_NODO = "#3772FF"; // todos los colegios del mismo color
   const PALETA_COMP = ["#94a3b8", "#DF2935", "#a78bfa", "#22d3ee", "#fb923c", "#4ade80", "#f472b6", "#3772FF"];
   const COLOR_ZONA = { alta: "#ff7a00", media: "#FDCA40", baja: "#7fb3d5" };
 
@@ -24,10 +21,9 @@
   const P = i => puntos[i];
   const esAlmacen = i => i >= nodos.length;
   const ll = i => [puntos[i].lat, puntos[i].lon];
-  const cacheTramo = new Map();
   const st = {
     tab: "sim", metrica: "km", modo: "destino", origen: null, destinos: [], criticos: new Set(), verGrafo: false,
-    colorPor: "tramo", tramo: null, vecinos: true, aristas: true, compSel: null,
+    colorPor: "unico", aristas: true, compSel: null,
     resultado: null, legSel: null,
   };
 
@@ -35,7 +31,6 @@
   const $$ = s => [...document.querySelectorAll(s)];
   const fmt = x => (x == null || !Number.isFinite(x) ? "∞" : x.toFixed(3));
   const unidad = () => (st.metrica === "km" ? "km" : "km-eq");
-  const tramoDe = id => TRAMOS.find(t => id >= t.ini && id <= t.fin);
   const sinTildes = s => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   // deja repintar la pantalla antes de un cálculo largo (setTimeout también avanza con la pestaña en segundo plano)
@@ -94,7 +89,7 @@
 
     crearMarcadores();
     crearAlmacenes();
-    construirTramos();
+    construirExplorar();
     construirConectividad();
     renderSeleccion();
     refrescarVista();
@@ -117,20 +112,44 @@
       // interactive:false → el mapa decide qué nodo está bajo el cursor (con tolerancia)
       return L.circleMarker([n.lat, n.lon], { renderer: render, radius: 4, weight: 1, color: "#080708", fillOpacity: 0.95, interactive: false });
     });
-    // Etiqueta al pasar el cursor: ID y nombre del colegio más cercano
-    const etiqueta = L.tooltip({ direction: "top", offset: [0, -6] });
-    let hoverIdx = null;
+    // Etiqueta al pasar el cursor: ID, nombre, alumnos y botón para marcarlo como crítico.
+    // Es interactiva: se mantiene abierta un momento para poder llevar el cursor hasta el botón.
+    const etiqueta = L.tooltip({ direction: "top", offset: [0, -8], className: "tip-nodo", opacity: 1, interactive: true });
+    let hoverIdx = null, cierre = null;
+    const cancelarCierre = () => { clearTimeout(cierre); cierre = null; };
+    const cerrarEtiqueta = () => { cancelarCierre(); hoverIdx = null; mapa.closeTooltip(etiqueta); mapa.getContainer().style.cursor = ""; };
+    const sobreEtiqueta = ev => { const el = etiqueta.getElement(); return !!(el && ev && el.contains(ev.target)); };
+
+    function mostrarEtiqueta(i) {
+      const n = nodos[i], crit = st.criticos.has(i);
+      const boton = i === st.origen ? "" :
+        `<button class="tip-btn${crit ? " on" : ""}" type="button">${crit ? "✓ Crítico · quitar" : "! Marcar como crítico"}</button>`;
+      etiqueta.setLatLng([n.lat, n.lon]).setContent(
+        `<div class="tip-cab"><span class="tip-id${crit ? " crit" : ""}">#${n.id}</span><span class="tip-dis">${esc(n.dis)}</span></div>` +
+        `<div class="tip-nom">${esc(n.nom)}</div>` +
+        `<div class="tip-alu${n.alu == null ? " sin" : ""}">${SVG_ALUMNOS}${alumnosTxt(n)}</div>` + boton);
+      if (!mapa.hasLayer(etiqueta)) mapa.openTooltip(etiqueta);
+      const el = etiqueta.getElement();
+      if (!el._listo) { L.DomEvent.disableClickPropagation(el); L.DomEvent.disableScrollPropagation(el); el._listo = true; }
+      const b = el.querySelector(".tip-btn");
+      if (b) b.onclick = ev => { ev.stopPropagation(); alternarCritico(i); mostrarEtiqueta(i); };
+    }
+
     mapa.on("mousemove", e => {
+      if (sobreEtiqueta(e.originalEvent)) return cancelarCierre();   // el cursor está sobre la etiqueta
       const i = nodoCercano(e.containerPoint, 8);
+      if (i != null) cancelarCierre();
       if (i === hoverIdx) return;
+      if (i == null) {                                                 // salió del nodo: cerrar con un pequeño retraso
+        mapa.getContainer().style.cursor = "";
+        if (!cierre) cierre = setTimeout(cerrarEtiqueta, 400);
+        return;
+      }
       hoverIdx = i;
-      mapa.getContainer().style.cursor = i == null ? "" : "pointer";
-      if (i == null) return mapa.closeTooltip(etiqueta);
-      const n = nodos[i];
-      etiqueta.setLatLng([n.lat, n.lon]).setContent(`<b>${n.id}</b> · ${esc(n.nom)}<br><small>${alumnosTxt(n)}</small>`);
-      mapa.openTooltip(etiqueta);
+      mapa.getContainer().style.cursor = "pointer";
+      mostrarEtiqueta(i);
     });
-    mapa.on("mouseout", () => { hoverIdx = null; mapa.closeTooltip(etiqueta); mapa.getContainer().style.cursor = ""; });
+    mapa.on("mouseout", e => { if (!sobreEtiqueta({ target: e.originalEvent && e.originalEvent.relatedTarget })) cerrarEtiqueta(); });
     // Un solo manejador en el mapa: elige el nodo visible más cercano al clic.
     // Así no hace falta acertar exactamente sobre el círculo de 4 px.
     mapa.on("click", e => {
@@ -170,17 +189,6 @@
     return dMin <= tolerancia + (mejor != null ? marcadores[mejor].getRadius() : 0) ? mejor : null;
   }
 
-  function tramoInfo(t) {
-    if (!cacheTramo.has(t.nombre)) cacheTramo.set(t.nombre, JSON.parse(py.resumen_tramo(t.ini, t.fin)));
-    return cacheTramo.get(t.nombre);
-  }
-
-  function visibles() {
-    if (!st.tramo || st.tab !== "explorar") return null; // el filtro solo aplica en «Explorar»
-    const info = tramoInfo(st.tramo);
-    return { mios: new Set(info.mios), vec: st.vecinos ? new Set(info.vecinos) : new Set() };
-  }
-
   function colorBase(i) {
     if (st.colorPor === "comp") return PALETA_COMP[Math.min(compDe[i], PALETA_COMP.length - 1)];
     if (st.colorPor === "zona") return COLOR_ZONA[zonas[nodos[i].dis]];
@@ -188,21 +196,15 @@
       const t = Math.min(adyKm[i].length / 12, 1);
       return `hsl(${220 - t * 200}, 80%, ${66 - t * 16}%)`;
     }
-    return tramoDe(nodos[i].id).color;
+    return COLOR_NODO;
   }
 
   function pintarNodos() {
-    const vis = visibles();
     const enRuta = new Set(st.destinos);
     if (st.origen != null) enRuta.add(st.origen);
     capaNodos.clearLayers();
     nodos.forEach((n, i) => {
       let color = colorBase(i), radio = 4, opac = 0.95;
-      if (vis) {
-        if (vis.mios.has(i)) color = st.tramo.color;
-        else if (vis.vec.has(i)) color = C.gris;
-        else if (!enRuta.has(i)) return;
-      }
       if (st.compSel != null) { if (compDe[i] !== st.compSel) opac = 0.15; else radio = 6; }
       if (st.resultado && !enRuta.has(i)) opac = Math.min(opac, 0.35);
       if (i === st.origen) { color = C.origen; radio = 8; opac = 1; }
@@ -217,12 +219,9 @@
   function dibujarAristas() {
     capaAristas.clearLayers();
     if (!st.aristas) return;
-    const vis = visibles();
-    const mostrar = vis ? new Set([...vis.mios, ...vis.vec]) : null;
     const segs = [];
     for (const [o, d] of aristas) {
       const u = w2i.get(o), v = w2i.get(d);
-      if (mostrar && !(mostrar.has(u) && mostrar.has(v))) continue;
       segs.push([[nodos[u].lat, nodos[u].lon], [nodos[v].lat, nodos[v].lon]]);
     }
     L.polyline(segs, { renderer: render, color: "#4b4f5a", weight: 1, opacity: st.resultado ? 0.25 : 0.6, interactive: false }).addTo(capaAristas);
@@ -232,7 +231,6 @@
     dibujarAristas();
     pintarNodos();
     renderLeyenda();
-    renderResumenTramo();
   }
 
   // ---------------------------------------------------------------- interacción con nodos
@@ -277,13 +275,12 @@
     const esCrit = st.criticos.has(i);
     const vec = adyKm[i].slice().sort((a, b) => a[1] - b[1])
       .map(([v, w]) => `<div>• <a data-ir="${v}">${ids[v]} ${esc(nodos[v].nom)}</a> — ${fmt(w)} km</div>`).join("");
-    const t = tramoDe(n.id);
     const html = `
       <div class="pop">
         <h3>${esc(n.nom)}</h3>
         <div class="meta">ID ${n.id} · Cód. ${n.cod}<br>${esc(n.dis)} · ${esc(n.niv)}<br>${esc(n.dir)}<br>
           <b>${alumnosTxt(n)}</b> <small>(SIAGIE 2025)</small><br>
-          Tramo: <b style="color:${t.color}">${t.nombre}</b> · Grado ${adyKm[i].length} · Componente #${compDe[i] + 1} (${tamanos[compDe[i]]} nodos)<br>
+          Grado ${adyKm[i].length} · Componente #${compDe[i] + 1} (${tamanos[compDe[i]]} nodos)<br>
           Congestión de la zona: <b style="color:${COLOR_ZONA[zonas[n.dis]]}">${zonas[n.dis]}</b></div>
         <div class="acciones">
           <button data-acc="origen" style="background:${C.origen}">${i === st.origen ? "Es el origen" : "Fijar origen"}</button>
@@ -332,17 +329,31 @@
     }
     const ul = $("#destinos");
     $("#nDest").textContent = st.destinos.length;
+    const res = $("#resumenDest");
     if (!st.destinos.length) {
-      ul.innerHTML = `<li class="vacio">Haz clic en nodos del mapa para agregarlos.</li>`;
+      res.innerHTML = "";
+      ul.innerHTML = `<li class="vacio">Haz clic en nodos del mapa o usa el buscador para agregarlos.</li>`;
     } else {
       const cO = st.origen != null ? compDe[st.origen] : null;
+      const esInacc = d => cO != null && compDe[d] !== cO;
+      const nCrit = st.destinos.filter(d => st.criticos.has(d)).length;
+      const nInacc = st.destinos.filter(esInacc).length;
+      const nAlu = st.destinos.reduce((s, d) => s + (nodos[d].alu || 0), 0);
+      res.innerHTML =
+        `<span class="rd crit"><i></i>${nCrit} crítico${nCrit === 1 ? "" : "s"}</span>` +
+        `<span class="rd"><i></i>${st.destinos.length - nCrit} normal${st.destinos.length - nCrit === 1 ? "" : "es"}</span>` +
+        (nInacc ? `<span class="rd inacc" title="En otra componente del grafo: no se pueden alcanzar desde el origen">⚠ ${nInacc} sin ruta</span>` : "") +
+        `<span class="rd alu">${SVG_ALUMNOS}${nAlu.toLocaleString("es-PE")}</span>`;
       ul.innerHTML = st.destinos.map(d => {
-        const inacc = cO != null && compDe[d] !== cO;
-        const crit = st.criticos.has(d);
-        return `<li class="${crit ? "critico" : ""}" title="${esc(nodos[d].nom)}${crit ? " — situación crítica" : ""}${inacc ? " — inaccesible desde el origen (otra componente)" : ""}">
-          <span data-ver="${d}">${inacc ? "⚠ " : ""}${ids[d]} ${esc(nodos[d].nom)}</span>
-          <button data-crit="${d}" class="b-crit" aria-label="Marcar como crítico" title="${crit ? "Quitar crítico" : "Marcar como crítico"}">!</button>
-          <button data-quitar="${d}" aria-label="Quitar">×</button></li>`;
+        const n = nodos[d], inacc = esInacc(d), crit = st.criticos.has(d);
+        return `<li class="${crit ? "critico" : ""}${inacc ? " inacc" : ""}">
+          <span class="d-id">${ids[d]}</span>
+          <span class="d-txt" data-ver="${d}" title="Ver en el mapa">
+            <b>${esc(n.nom)}</b>
+            <small>${esc(n.dis)}${n.alu != null ? ` · ${n.alu.toLocaleString("es-PE")} alumnos` : ""}${inacc ? ` · <em>⚠ sin ruta desde el origen</em>` : ""}</small>
+          </span>
+          <button data-crit="${d}" class="b-crit" aria-pressed="${crit}" title="${crit ? "Quitar de críticos" : "Marcar como crítico"}">${crit ? "Crítico" : "! Crítico"}</button>
+          <button data-quitar="${d}" class="b-quitar" aria-label="Quitar destino" title="Quitar destino">×</button></li>`;
       }).join("");
       ul.querySelectorAll("[data-quitar]").forEach(b => (b.onclick = () => alternarDestino(+b.dataset.quitar)));
       ul.querySelectorAll("[data-crit]").forEach(b => (b.onclick = () => alternarCritico(+b.dataset.crit)));
@@ -366,10 +377,15 @@
   $("#btnAleatorio").onclick = () => {
     const usados = new Set([st.origen, ...st.destinos]);
     if (st.origen == null) { st.origen = Math.floor(Math.random() * nodos.length); usados.add(st.origen); }
-    for (let c = 0; c < 8;) {
+    const nuevos = [];
+    while (nuevos.length < 8) {
       const r = Math.floor(Math.random() * nodos.length);
-      if (!usados.has(r)) { usados.add(r); st.destinos.push(r); c++; }
+      if (!usados.has(r)) { usados.add(r); nuevos.push(r); }
     }
+    st.destinos.push(...nuevos);
+    // entre 1 y 3 de los nuevos destinos salen como colegios en situación crítica
+    const nCrit = 1 + Math.floor(Math.random() * 3);
+    nuevos.slice().sort(() => Math.random() - 0.5).slice(0, nCrit).forEach(i => st.criticos.add(i));
     invalidar();
   };
   $("#btnLimpiar").onclick = () => { st.origen = null; st.destinos = []; st.criticos.clear(); invalidar(); };
@@ -712,48 +728,24 @@
   }
 
   // ---------------------------------------------------------------- explorar
-  function construirTramos() {
-    const cont = $("#tramos");
-    const opciones = [{ nombre: "Todos (1500)", todos: true }, ...TRAMOS];
-    cont.innerHTML = opciones.map((t, k) =>
-      `<button data-k="${k}" class="${k === 0 ? "activo" : ""}">${t.todos ? t.nombre : `<span class="punto" style="background:${t.color}"></span>${t.nombre} (${t.ini}–${t.fin})`}</button>`
-    ).join("");
-    cont.querySelectorAll("button").forEach(b => (b.onclick = () => {
-      cont.querySelectorAll("button").forEach(x => x.classList.toggle("activo", x === b));
-      const t = opciones[+b.dataset.k];
-      st.tramo = t.todos ? null : t;
-      refrescarVista();
-      if (st.tramo) {
-        const mios = tramoInfo(st.tramo).mios;
-        mapa.fitBounds(L.latLngBounds(mios.map(i => [nodos[i].lat, nodos[i].lon])), { padding: [20, 20] });
-      }
-    }));
+  function construirExplorar() {
     $$("#colorPor button").forEach(b => (b.onclick = () => {
       $$("#colorPor button").forEach(x => x.classList.toggle("activo", x === b));
       st.colorPor = b.dataset.color;
       refrescarVista();
     }));
-    $("#chkVecinos").onchange = e => { st.vecinos = e.target.checked; refrescarVista(); };
     $("#chkAristas").onchange = e => { st.aristas = e.target.checked; dibujarAristas(); };
     $("#chkMapa").onchange = e => (e.target.checked ? fondo.addTo(mapa) : mapa.removeLayer(fondo));
   }
 
   function renderLeyenda() {
     let items = [];
-    if (st.tramo) items = [[st.tramo.color, `Nodos de ${st.tramo.nombre}`], [C.gris, "Vecinos de otros tramos"]];
-    else if (st.colorPor === "tramo") items = TRAMOS.map(t => [t.color, t.nombre]);
+    if (st.colorPor === "unico") items = [[COLOR_NODO, "Colegio"]];
     else if (st.colorPor === "comp") items = tamanos.map((n, k) => [PALETA_COMP[Math.min(k, PALETA_COMP.length - 1)], `C${k + 1}: ${n}`]);
     else if (st.colorPor === "zona") items = Object.entries(COLOR_ZONA).map(([z, c]) => [c, `Congestión ${z}`]);
     else items = [["hsl(220,80%,66%)", "grado bajo"], ["hsl(120,80%,58%)", "medio"], ["hsl(20,80%,50%)", "grado ≥ 12"]];
     items.push([C.origen, "Origen"], [C.destino, "Destino"], [C.critico, "Crítico"]);
     $("#leyenda").innerHTML = items.map(([c, t]) => `<span><i class="punto" style="background:${c}"></i>${esc(t)}</span>`).join("");
-  }
-
-  function renderResumenTramo() {
-    const box = $("#resumenTramo");
-    if (!st.tramo) { box.innerHTML = ""; return; }
-    const info = tramoInfo(st.tramo);
-    box.innerHTML = `<div class="etq">Resumen de ${esc(st.tramo.nombre)}</div><table>${info.filas.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${b}</td></tr>`).join("")}</table>`;
   }
 
   // ---------------------------------------------------------------- conectividad
