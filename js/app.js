@@ -22,7 +22,7 @@
   const esAlmacen = i => i >= nodos.length;
   const ll = i => [puntos[i].lat, puntos[i].lon];
   const st = {
-    tab: "sim", metrica: "km", modo: "destino", origen: null, destinos: [], criticos: new Set(), verGrafo: false,
+    tab: "sim", metrica: "km", modo: "destino", origen: null, destinos: [], criticos: new Set(),
     compSel: null,
     resultado: null, legSel: null,
   };
@@ -386,7 +386,6 @@
     invalidar();
   };
   $("#btnLimpiar").onclick = () => { st.origen = null; st.destinos = []; st.criticos.clear(); invalidar(); };
-  $("#chkGrafo").onchange = e => { st.verGrafo = e.target.checked; if (st.resultado) dibujarRuta(false); };
   $("#btnEjecutar").onclick = () => ejecutar();
 
   // ---------------------------------------------------------------- buscador
@@ -476,15 +475,11 @@
     const conCalles = !!r.calles;
     r.entregas.forEach((e, k) => {
       const pts = ptsLeg(r, k);
-      // camino que eligió Bellman-Ford en el grafo (línea punteada) cuando se piden ambos
-      if (conCalles && st.verGrafo) {
-        L.polyline(e.camino.map(ll), { color: "#E6E8E6", weight: 2, opacity: 0.7, dashArray: "4 6", interactive: false }).addTo(capaRuta);
-      }
       const halo = L.polyline(pts, { color: "#080708", weight: 8, opacity: 0.8, interactive: false }).addTo(capaRuta);
       const p = L.polyline(pts, { color: C.ruta, weight: 4, opacity: 0.95, bubblingMouseEvents: false }).addTo(capaRuta);
       p.bindTooltip(`Tramo ${k + 1}: ${fmt(e.costo)} ${unidad()} · ${minTxt(e.viajeMin)} de viaje`, { sticky: true });
       p.on("click", () => seleccionarLeg(k));
-      if (!conCalles || st.verGrafo) {
+      if (!conCalles) {   // sin calles de OSRM aún: se marcan los colegios intermedios del camino del grafo
         e.camino.slice(1, -1).forEach(i => L.circleMarker(ll(i), {
           renderer: render, radius: 3, color: "#b45309", weight: 1, fillColor: "#fde68a", fillOpacity: 1, interactive: false,
         }).addTo(capaRuta));
@@ -738,7 +733,6 @@
       [linea("#4b4f5a"), "Arista", "Conexión original entre dos colegios (distancia_km)."],
       [linea(C.puente, "border-top-style:dashed"), "Arista puente", "Añadida por Kruskal para unir componentes separadas."],
       [linea(C.ruta), "Ruta de reparto", "Recorrido por calles reales (OSRM) en el orden del voraz."],
-      [linea("#E6E8E6", "border-top-style:dashed"), "Camino del grafo", "Camino de Bellman-Ford (opcional, punteado)."],
       [`<i class="sw-num">1</i>`, "Número de entrega", "Orden de visita; se pone verde al pasar el camión."],
     ];
     $("#leyColores").innerHTML = colores.map(([sw, t, d]) =>
